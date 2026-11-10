@@ -22,7 +22,7 @@
   --border: oklch(0.916 0.004 285);
   --input: oklch(0.916 0.004 285);
   --ring: oklch(0.65 0.02 285);
-  --radius: 0.625rem;
+  --radius: 6px;
   --sidebar-width: 232px;
   --settings-sidebar-width: 240px;
   --list-width: clamp(320px, 28vw, 420px);

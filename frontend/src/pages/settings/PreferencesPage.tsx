@@ -56,6 +56,8 @@ export function PreferencesSettingsPage() {
   const setTheme = useUiStore((state) => state.setTheme);
   const notificationSound = useUiStore((state) => state.notificationSound);
   const setNotificationSound = useUiStore((state) => state.setNotificationSound);
+  const autoLoadRemoteImages = useUiStore((state) => state.autoLoadRemoteImages);
+  const setAutoLoadRemoteImages = useUiStore((state) => state.setAutoLoadRemoteImages);
   const [theme, setThemeValue] = useState<ThemePreference>('system');
   const [language, setLanguage] = useState<SupportedLanguage>('en');
   const [timezone, setTimezone] = useState('');
@@ -259,6 +261,7 @@ export function PreferencesSettingsPage() {
       >
         <SettingsRow
           title={t('settings.preferences.desktopNotifications')}
+          badge={t('settings.preferences.localOnly')}
           description={
             !notificationsSupported
               ? t('settings.preferences.notificationsUnsupported')
@@ -283,6 +286,7 @@ export function PreferencesSettingsPage() {
         <SettingsDivider />
         <SettingsRow
           title={t('settings.preferences.notificationSound')}
+          badge={t('settings.preferences.localOnly')}
           description={t('settings.preferences.notificationSoundHint')}
           htmlFor="settings-notification-sound"
           control={
@@ -295,6 +299,24 @@ export function PreferencesSettingsPage() {
               }}
               disabled={!desktopNotifications}
               aria-label={t('settings.preferences.notificationSound')}
+            />
+          }
+        />
+      </SettingsSection>
+
+      <SettingsDivider />
+
+      <SettingsSection title={t('settings.preferences.remoteContent')}>
+        <SettingsRow
+          title={t('settings.preferences.autoLoadRemoteImages')}
+          badge={t('settings.preferences.localOnly')}
+          description={t('settings.preferences.autoLoadRemoteImagesHint')}
+          htmlFor="settings-auto-load-remote-images"
+          control={
+            <Switch
+              id="settings-auto-load-remote-images"
+              checked={autoLoadRemoteImages}
+              onCheckedChange={setAutoLoadRemoteImages}
             />
           }
         />

@@ -691,6 +691,7 @@ const zhCN = {
       languageHint: '界面语言和后端语言偏好会同时更新.',
       notifications: '通知',
       notificationsHint: '新邮件的系统提醒. 这些设置仅对当前浏览器生效.',
+      localOnly: '(local)',
       desktopNotifications: '桌面通知',
       desktopNotificationsHint: '新邮件通过系统通知提醒; 浏览器支持时, 关闭标签页或浏览器后仍可收到.',
       notificationSound: '提示音',
@@ -698,6 +699,9 @@ const zhCN = {
       notificationsBlocked: '通知已被浏览器阻止, 请在浏览器设置中允许本站通知.',
       notificationsUnsupported: '当前浏览器不支持桌面通知.',
       notificationsDenied: '未获得通知权限.',
+      remoteContent: '远程内容',
+      autoLoadRemoteImages: '自动加载远程图片',
+      autoLoadRemoteImagesHint: '不再按发件人询问, 直接加载远程图片, 外链样式和背景图片.',
       networkAvatars: '启用网络头像',
       networkAvatarsHint:
         '由后端依次从 Gravatar, BIMI 和 Google favicon 获取发信人头像. 关闭后服务端不再发起任何头像请求.',

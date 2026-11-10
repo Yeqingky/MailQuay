@@ -698,6 +698,7 @@ const en = {
       languageHint: 'The interface and the backend language preference are updated together.',
       notifications: 'Notifications',
       notificationsHint: 'System alerts for new mail. These settings apply to this browser.',
+      localOnly: '(local)',
       desktopNotifications: 'Desktop notifications',
       desktopNotificationsHint:
         'Show system notifications for new mail. When supported, notifications continue after the tab or browser is closed.',
@@ -707,6 +708,10 @@ const en = {
         'Notifications are blocked. Allow them for this site in the browser settings.',
       notificationsUnsupported: 'This browser does not support desktop notifications.',
       notificationsDenied: 'Notification permission was not granted.',
+      remoteContent: 'Remote content',
+      autoLoadRemoteImages: 'Load remote images automatically',
+      autoLoadRemoteImagesHint:
+        'Show remote images, linked styles, and background images without asking for each sender.',
       networkAvatars: 'Network avatars',
       networkAvatarsHint:
         'Let the backend load sender avatars from Gravatar, BIMI, then the sender domain favicon. Turn off to block every avatar request on the server.',

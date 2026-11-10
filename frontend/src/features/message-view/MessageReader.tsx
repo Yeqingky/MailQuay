@@ -39,6 +39,7 @@ import { messageAttachmentUrl, messageRawUrl } from './downloads';
 import { useCidImages } from './useCidImages';
 import { useComposeLauncher } from '@/features/compose/useComposeLauncher';
 import { isSenderImagesAllowed, allowSenderImages } from '@/lib/mail/remoteImages';
+import { useUiStore } from '@/stores/ui';
 
 function DetailRow({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -69,6 +70,7 @@ export function MessageReader({
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [allowed, setAllowed] = useState(false);
+  const autoLoadRemoteImages = useUiStore((state) => state.autoLoadRemoteImages);
   const markedReadRef = useRef<string | null>(null);
 
   const message = detail.data;
@@ -76,7 +78,8 @@ export function MessageReader({
   const senderEmail = message?.from?.email;
   // Derive the consent during render so the first frame already reflects the
   // stored sender choice. A post-mount state flip would race the srcdoc load.
-  const allowRemoteImages = allowed || isSenderImagesAllowed(senderEmail);
+  const allowRemoteImages =
+    autoLoadRemoteImages || allowed || isSenderImagesAllowed(senderEmail);
 
   const applyUpdate = (update: { unread?: boolean; marked?: boolean }) => {
     if (!message) return;

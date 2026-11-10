@@ -6,6 +6,7 @@ import type { Schemas } from '@/lib/api/client';
 import { fetchMessage, fetchMessageBody, updateMessage } from '@/features/message-list/api';
 import { MessageReader } from './MessageReader';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { useUiStore } from '@/stores/ui';
 
 vi.mock('@/features/compose/useComposeLauncher', () => ({
   useComposeLauncher: () => ({ launch: vi.fn() }),
@@ -207,6 +208,7 @@ describe('MessageReader remote image banner', () => {
 describe('MessageReader consent', () => {
   afterEach(() => {
     localStorage.removeItem('mailquay:remote-image-senders');
+    useUiStore.setState({ autoLoadRemoteImages: false });
     vi.clearAllMocks();
   });
 
@@ -215,6 +217,31 @@ describe('MessageReader consent', () => {
       'mailquay:remote-image-senders',
       JSON.stringify(['alice@example.com']),
     );
+    vi.mocked(fetchMessage).mockResolvedValue(otherMessage);
+    vi.mocked(fetchMessageBody).mockResolvedValue({
+      html: '<p>mail</p><img src="https://images.example/a.png" width="80" height="80">',
+      text: 'mail',
+      remoteImagesBlocked: true,
+      attachments: [],
+    });
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    render(renderReader('other-mail', client));
+
+    await waitFor(() => {
+      const srcdoc = document.querySelector('iframe')?.getAttribute('srcdoc') ?? '';
+      expect(srcdoc).toContain('src="https://images.example/a.png"');
+      expect(srcdoc).not.toContain('data-blocked-src="');
+    });
+    expect(
+      screen.queryByRole('button', { name: /load images from this sender|加载此发件人的图片/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('loads remote images without consent when the preference is on', async () => {
+    useUiStore.setState({ autoLoadRemoteImages: true });
     vi.mocked(fetchMessage).mockResolvedValue(otherMessage);
     vi.mocked(fetchMessageBody).mockResolvedValue({
       html: '<p>mail</p><img src="https://images.example/a.png" width="80" height="80">',

@@ -30,6 +30,8 @@ interface UiState {
   setDesktopNotifications: (enabled: boolean) => void;
   notificationSound: boolean;
   setNotificationSound: (enabled: boolean) => void;
+  autoLoadRemoteImages: boolean;
+  setAutoLoadRemoteImages: (enabled: boolean) => void;
   pushActive: boolean;
   setPushActive: (active: boolean) => void;
   notificationPromptRequested: boolean;
@@ -70,6 +72,8 @@ export const useUiStore = create<UiState>()(
       setDesktopNotifications: (desktopNotifications) => set({ desktopNotifications }),
       notificationSound: false,
       setNotificationSound: (notificationSound) => set({ notificationSound }),
+      autoLoadRemoteImages: false,
+      setAutoLoadRemoteImages: (autoLoadRemoteImages) => set({ autoLoadRemoteImages }),
       pushActive: false,
       setPushActive: (pushActive) => set({ pushActive }),
       notificationPromptRequested: false,
@@ -86,6 +90,7 @@ export const useUiStore = create<UiState>()(
         expandedOther: state.expandedOther,
         desktopNotifications: state.desktopNotifications,
         notificationSound: state.notificationSound,
+        autoLoadRemoteImages: state.autoLoadRemoteImages,
       }),
     },
   ),

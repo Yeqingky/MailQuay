@@ -28,26 +28,36 @@ export function SettingsSection({
 
 export function SettingsRow({
   title,
+  badge,
   description,
   control,
   htmlFor,
   className,
 }: {
   title: string;
+  badge?: string;
   description?: string;
   control: ReactNode;
   htmlFor?: string;
   className?: string;
 }) {
+  const titleContent = (
+    <>
+      {title}
+      {badge ? (
+        <span className="ml-1 text-[11px] font-normal text-muted-foreground">{badge}</span>
+      ) : null}
+    </>
+  );
   return (
     <div className={cn('flex flex-wrap items-center justify-between gap-4 py-1.5', className)}>
       <div className="min-w-48 flex-1">
         {htmlFor ? (
           <label htmlFor={htmlFor} className="text-[13px] font-medium">
-            {title}
+            {titleContent}
           </label>
         ) : (
-          <p className="text-[13px] font-medium">{title}</p>
+          <p className="text-[13px] font-medium">{titleContent}</p>
         )}
         {description ? (
           <p className="mt-0.5 text-[11px] text-muted-foreground">{description}</p>
