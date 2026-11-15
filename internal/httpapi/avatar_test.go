@@ -99,6 +99,44 @@ func TestGetAvatarPrefersGravatar(t *testing.T) {
 	}
 }
 
+func TestGetAvatarRevalidatesWithETag(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte("AVATAR"))
+	}))
+	defer upstream.Close()
+	withAvatarUpstreams(t, upstream.URL+"/gravatar", upstream.URL+"/favicon")
+
+	server := avatarTestServer(settings.Defaults())
+	params := oapi.GetAvatarParams{Email: "user@example.com"}
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/avatars?email=user@example.com", nil)
+	server.GetAvatar(recorder, request, params)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d", recorder.Code)
+	}
+	etag := recorder.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("ETag is empty")
+	}
+	if got := recorder.Header().Get("Cache-Control"); got != "private, max-age=86400" {
+		t.Errorf("cache control = %q", got)
+	}
+
+	conditional := httptest.NewRequest(http.MethodGet, "/avatars?email=user@example.com", nil)
+	conditional.Header.Set("If-None-Match", etag)
+	notModified := httptest.NewRecorder()
+	server.GetAvatar(notModified, conditional, params)
+
+	if notModified.Code != http.StatusNotModified {
+		t.Fatalf("conditional status = %d", notModified.Code)
+	}
+	if notModified.Body.Len() != 0 {
+		t.Errorf("conditional body = %q", notModified.Body.String())
+	}
+}
+
 func TestGetAvatarFallsBackToFavicon(t *testing.T) {
 	gravatarCalls, faviconCalls := 0, 0
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -138,66 +176,6 @@ func TestGetAvatarFallsBackToFavicon(t *testing.T) {
 	if gravatarCalls != 1 || faviconCalls != 1 {
 		t.Errorf("calls gravatar=%d favicon=%d", gravatarCalls, faviconCalls)
 	}
-}
-
-func TestGetAvatarHonorsSourceParameters(t *testing.T) {
-	t.Run("gravatar disabled", func(t *testing.T) {
-		gravatarCalls, faviconCalls := 0, 0
-		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasPrefix(r.URL.Path, "/gravatar/") {
-				gravatarCalls++
-				w.WriteHeader(http.StatusInternalServerError)
-				return
-			}
-			faviconCalls++
-			w.Header().Set("Content-Type", "image/png")
-			_, _ = w.Write([]byte("FAVICON"))
-		}))
-		defer upstream.Close()
-		withAvatarUpstreams(t, upstream.URL+"/gravatar", upstream.URL+"/favicon")
-
-		recorder := httptest.NewRecorder()
-		request := httptest.NewRequest(http.MethodGet, "/avatars?email=user@example.com", nil)
-		avatarTestServer(settings.Defaults()).GetAvatar(recorder, request, oapi.GetAvatarParams{
-			Email: "user@example.com", Gravatar: new(false),
-		})
-
-		if recorder.Code != http.StatusOK || recorder.Body.String() != "FAVICON" {
-			t.Fatalf("status=%d body=%q", recorder.Code, recorder.Body.String())
-		}
-		if gravatarCalls != 0 || faviconCalls != 1 {
-			t.Errorf("calls gravatar=%d favicon=%d", gravatarCalls, faviconCalls)
-		}
-	})
-
-	t.Run("favicon disabled", func(t *testing.T) {
-		gravatarCalls, faviconCalls := 0, 0
-		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasPrefix(r.URL.Path, "/gravatar/") {
-				gravatarCalls++
-				w.Header().Set("Content-Type", "image/png")
-				_, _ = w.Write([]byte("GRAVATAR"))
-				return
-			}
-			faviconCalls++
-			w.WriteHeader(http.StatusInternalServerError)
-		}))
-		defer upstream.Close()
-		withAvatarUpstreams(t, upstream.URL+"/gravatar", upstream.URL+"/favicon")
-
-		recorder := httptest.NewRecorder()
-		request := httptest.NewRequest(http.MethodGet, "/avatars?email=user@example.com", nil)
-		avatarTestServer(settings.Defaults()).GetAvatar(recorder, request, oapi.GetAvatarParams{
-			Email: "user@example.com", Favicon: new(false),
-		})
-
-		if recorder.Code != http.StatusOK || recorder.Body.String() != "GRAVATAR" {
-			t.Fatalf("status=%d body=%q", recorder.Code, recorder.Body.String())
-		}
-		if gravatarCalls != 1 || faviconCalls != 0 {
-			t.Errorf("calls gravatar=%d favicon=%d", gravatarCalls, faviconCalls)
-		}
-	})
 }
 
 func TestGetAvatarRespectsBackendSettings(t *testing.T) {

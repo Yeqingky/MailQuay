@@ -944,6 +944,19 @@ type ResourceInfo struct {
 	MemorySource  string `json:"memorySource"`
 }
 
+// SearchIndexInfo defines model for SearchIndexInfo.
+type SearchIndexInfo struct {
+	Available      bool   `json:"available"`
+	DocumentCount  int64  `json:"documentCount"`
+	Driver         string `json:"driver"`
+	MappingVersion int    `json:"mappingVersion"`
+}
+
+// SearchReindex defines model for SearchReindex.
+type SearchReindex struct {
+	TaskId openapi_types.UUID `json:"taskId"`
+}
+
 // SecurityInfo defines model for SecurityInfo.
 type SecurityInfo struct {
 	Host              string `json:"host"`
@@ -1207,11 +1220,8 @@ type UploadAttachmentMultipartBody struct {
 
 // GetAvatarParams defines parameters for GetAvatar.
 type GetAvatarParams struct {
-	Email    string `form:"email" json:"email"`
-	Gravatar *bool  `form:"gravatar,omitempty" json:"gravatar,omitempty"`
-	Favicon  *bool  `form:"favicon,omitempty" json:"favicon,omitempty"`
-	Bimi     *bool  `form:"bimi,omitempty" json:"bimi,omitempty"`
-	Size     *int   `form:"size,omitempty" json:"size,omitempty"`
+	Email string `form:"email" json:"email"`
+	Size  *int   `form:"size,omitempty" json:"size,omitempty"`
 }
 
 // ListDraftsParams defines parameters for ListDrafts.
@@ -1523,6 +1533,12 @@ type ServerInterface interface {
 
 	// (GET /search)
 	SearchMessages(w http.ResponseWriter, r *http.Request, params SearchMessagesParams)
+
+	// (GET /search/index)
+	GetSearchIndex(w http.ResponseWriter, r *http.Request)
+
+	// (POST /search/reindex)
+	ReindexSearch(w http.ResponseWriter, r *http.Request)
 
 	// (GET /settings)
 	GetSettings(w http.ResponseWriter, r *http.Request)
@@ -1851,6 +1867,16 @@ func (_ Unimplemented) GetPushVapidKey(w http.ResponseWriter, r *http.Request) {
 
 // (GET /search)
 func (_ Unimplemented) SearchMessages(w http.ResponseWriter, r *http.Request, params SearchMessagesParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// (GET /search/index)
+func (_ Unimplemented) GetSearchIndex(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// (POST /search/reindex)
+func (_ Unimplemented) ReindexSearch(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -2406,30 +2432,6 @@ func (siw *ServerInterfaceWrapper) GetAvatar(w http.ResponseWriter, r *http.Requ
 	err = runtime.BindQueryParameter("form", true, true, "email", r.URL.Query(), &params.Email)
 	if err != nil {
 		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "email", Err: err})
-		return
-	}
-
-	// ------------- Optional query parameter "gravatar" -------------
-
-	err = runtime.BindQueryParameter("form", true, false, "gravatar", r.URL.Query(), &params.Gravatar)
-	if err != nil {
-		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "gravatar", Err: err})
-		return
-	}
-
-	// ------------- Optional query parameter "favicon" -------------
-
-	err = runtime.BindQueryParameter("form", true, false, "favicon", r.URL.Query(), &params.Favicon)
-	if err != nil {
-		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "favicon", Err: err})
-		return
-	}
-
-	// ------------- Optional query parameter "bimi" -------------
-
-	err = runtime.BindQueryParameter("form", true, false, "bimi", r.URL.Query(), &params.Bimi)
-	if err != nil {
-		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "bimi", Err: err})
 		return
 	}
 
@@ -3432,6 +3434,34 @@ func (siw *ServerInterfaceWrapper) SearchMessages(w http.ResponseWriter, r *http
 	handler.ServeHTTP(w, r)
 }
 
+// GetSearchIndex operation middleware
+func (siw *ServerInterfaceWrapper) GetSearchIndex(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetSearchIndex(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ReindexSearch operation middleware
+func (siw *ServerInterfaceWrapper) ReindexSearch(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ReindexSearch(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetSettings operation middleware
 func (siw *ServerInterfaceWrapper) GetSettings(w http.ResponseWriter, r *http.Request) {
 
@@ -3933,6 +3963,12 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/search", wrapper.SearchMessages)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/search/index", wrapper.GetSearchIndex)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/search/reindex", wrapper.ReindexSearch)
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/settings", wrapper.GetSettings)

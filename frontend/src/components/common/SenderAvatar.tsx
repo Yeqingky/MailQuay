@@ -22,11 +22,8 @@ export function SenderAvatar({
     staleTime: 60_000,
   });
   const settings = settingsQuery.data;
-  const networkAvatars = settings?.networkAvatars === true;
-  const gravatar = networkAvatars && settings?.gravatarAvatars === true;
-  const bimi = networkAvatars && settings?.bimiAvatars === true;
-  const favicon = networkAvatars && settings?.googleFaviconAvatars === true;
-  const src = email ? avatarUrl(email, { gravatar, bimi, favicon }) : null;
+  const src =
+    settings?.networkAvatars === true && email ? avatarUrl(email) : null;
 
   return (
     <Avatar className={cn('border', className)}>

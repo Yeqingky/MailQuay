@@ -648,6 +648,7 @@ const en = {
       mail: 'Sync, storage, sending, and drafts',
       performance: 'Resources and concurrency',
       server: 'Public URL, network access, limits, and logging',
+      search: 'Index status, search concurrency, and index batch size',
       oauth: 'Client credentials for mailbox authorization',
       about: 'Version and diagnostics',
     },
@@ -658,6 +659,7 @@ const en = {
       mail: 'Mail',
       performance: 'Performance',
       server: 'Network and access',
+      search: 'Search index',
       oauth: 'OAuth applications',
       about: 'About',
     },
@@ -712,18 +714,6 @@ const en = {
       autoLoadRemoteImages: 'Load remote images automatically',
       autoLoadRemoteImagesHint:
         'Show remote images, linked styles, and background images without asking for each sender.',
-      networkAvatars: 'Network avatars',
-      networkAvatarsHint:
-        'Let the backend load sender avatars from Gravatar, BIMI, then the sender domain favicon. Turn off to block every avatar request on the server.',
-      gravatarAvatars: 'Gravatar',
-      gravatarAvatarsHint:
-        'Tried first when network avatars are enabled. Turn off to block Gravatar requests on the server.',
-      bimiAvatars: 'BIMI',
-      bimiAvatarsHint:
-        'Tried after Gravatar and before the domain favicon. Turn off to block BIMI lookups on the server.',
-      googleFaviconAvatars: 'Google favicon',
-      googleFaviconAvatarsHint:
-        'Used after Gravatar and BIMI. Turn off to block favicon requests on the server.',
       timezoneHint: 'Used to display dates and to convert scheduled sending times to UTC.',
       timezonePlaceholder: 'e.g. Europe/Berlin',
       timezoneFormat: 'IANA time zone',
@@ -823,7 +813,7 @@ const en = {
     },
     performance: {
       title: 'Performance and concurrency',
-      description: 'Mailbox sync and fetch pools use conservative defaults and stay under your control. Search and index pools follow detected resources only while automatic sizing is on.',
+      description: 'Mailbox sync and fetch pools use conservative defaults and stay under your control.',
       detected: 'Detected resources',
       cpus: 'CPU',
       memory: 'Memory',
@@ -839,16 +829,10 @@ const en = {
       maxConcurrentSyncsPerServer: 'Concurrent syncs per server (1–32)',
       autoReconnect: 'Reconnect automatically',
       autoReconnectHint: 'Reconnect after transient network failures using backoff. Authentication errors require updated credentials.',
-      local: 'Search and indexing',
-      localHint: 'Both pools run locally and never contact a provider. Defaults stay conservative; raise them only if indexing feels slow.',
-      autoLocal: 'Automatic sizing',
-      autoLocalHint: 'Conservatively derive search concurrency and index batch size from detected CPU. Turn it off to set both values yourself.',
       syncConcurrency: 'Sync concurrency',
       fetchConcurrency: 'Fetch concurrency',
       envelopeBatchSize: 'Envelope batch size',
       envelopeBatchHint: 'Messages requested per IMAP FETCH during sync. Lower it if the provider throttles commands; higher values mean fewer round trips.',
-      searchConcurrency: 'Search concurrency',
-      indexBatchSize: 'Index batch size',
       redetect: 'Detect again',
       redetected: 'Resources detected again',
       save: 'Save performance settings',
@@ -866,6 +850,19 @@ const en = {
       bodyPrefetchHint: 'Current limit: {{value}}. 0 disables automatic body prefetch.',
       maxAttachment: 'Maximum attachment size (bytes)',
       maxAttachmentHint: 'Current limit: {{value}}.',
+      avatars: 'Avatars',
+      networkAvatars: 'Network avatars',
+      networkAvatarsHint:
+        'Let the backend load sender avatars from Gravatar, BIMI, then the sender domain favicon. Turn off to block every avatar request on the server.',
+      gravatarAvatars: 'Gravatar',
+      gravatarAvatarsHint:
+        'Tried first when network avatars are enabled. Turn off to block Gravatar requests on the server.',
+      bimiAvatars: 'BIMI',
+      bimiAvatarsHint:
+        'Tried after Gravatar and before the domain favicon. Turn off to block BIMI lookups on the server.',
+      googleFaviconAvatars: 'Google favicon',
+      googleFaviconAvatarsHint:
+        'Used after Gravatar and BIMI. Turn off to block favicon requests on the server.',
       logging: 'Logging',
       logLevel: 'Log level',
       logLevels: {
@@ -878,6 +875,30 @@ const en = {
       saved: 'Server settings saved',
       errors: {
       },
+    },
+    searchIndex: {
+      title: 'Search index',
+      description:
+        'Full-text search uses the embedded index. Concurrency and batch size are stored in the database and apply to subsequent indexing work.',
+      overview: 'Index status',
+      overviewHint: 'The index is derived data and can be rebuilt from PostgreSQL metadata and blobs.',
+      unavailable: 'The search index is currently unavailable.',
+      driver: 'Driver',
+      indexVersion: 'Index version',
+      indexedDocuments: 'Indexed documents',
+      rebuild: 'Rebuild index',
+      rebuildStarted: 'Index rebuild started',
+      rebuildFailed: 'Could not start the index rebuild',
+      sizing: 'Indexing',
+      sizingHint:
+        'Search and indexing run locally and never contact a provider. Defaults stay conservative; raise them only if indexing feels slow.',
+      autoLocal: 'Automatic sizing',
+      autoLocalHint:
+        'Conservatively derive search concurrency and index batch size from detected CPU. Turn it off to set both values yourself.',
+      searchConcurrency: 'Search concurrency',
+      indexBatchSize: 'Index batch size',
+      save: 'Save search settings',
+      saved: 'Search settings saved',
     },
     oauth: {
       title: 'OAuth applications',

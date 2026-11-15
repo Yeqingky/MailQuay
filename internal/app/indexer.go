@@ -23,16 +23,18 @@ import (
 
 // Indexer drains search_jobs into the Bleve index.
 type Indexer struct {
-	store    *store.Store
-	index    *search.Index
-	blobs    *storage.Store
-	hub      *events.Hub
-	settings *settings.Service
-	log      *slog.Logger
-	mu       sync.Mutex
-	taskID   uuid.UUID
-	total    int32
-	done     int32
+	store     *store.Store
+	index     *search.Index
+	blobs     *storage.Store
+	hub       *events.Hub
+	settings  *settings.Service
+	log       *slog.Logger
+	mu        sync.Mutex
+	taskID    uuid.UUID
+	total     int32
+	done      int32
+	writeMu   sync.Mutex
+	rebuildMu sync.Mutex
 }
 
 // NewIndexer builds the index worker.
@@ -64,6 +66,8 @@ func (i *Indexer) Run(ctx context.Context) {
 }
 
 func (i *Indexer) processBatch(ctx context.Context) (int, error) {
+	i.writeMu.Lock()
+	defer i.writeMu.Unlock()
 	if err := i.store.ResetExpiredSearchJobs(ctx); err != nil {
 		i.log.Debug("reset search jobs", "error", err)
 	}
@@ -203,6 +207,18 @@ func (i *Indexer) completeTask(ctx context.Context) {
 	i.hub.Publish("task.removed", map[string]any{"taskId": id.String()})
 }
 
+// forgetTask clears the incremental task pointer when a rebuild reused the
+// same active row, so a later batch does not resurrect a finished task.
+func (i *Indexer) forgetTask(taskID uuid.UUID) {
+	i.mu.Lock()
+	if i.taskID == taskID {
+		i.taskID = uuid.Nil
+		i.done = 0
+		i.total = 0
+	}
+	i.mu.Unlock()
+}
+
 func (i *Indexer) publishTask(ctx context.Context, task sqlcgen.Task) {
 	i.hub.Publish("task.updated", map[string]any{
 		"taskId": task.ID.String(), "type": "search_index", "status": task.Status,
@@ -300,6 +316,8 @@ func (i *Indexer) documentForArchive(ctx context.Context, row sqlcgen.LocalArchi
 
 // IndexArchive indexes a freshly created archive entry.
 func (i *Indexer) IndexArchive(ctx context.Context, row sqlcgen.LocalArchive) error {
+	i.writeMu.Lock()
+	defer i.writeMu.Unlock()
 	doc, err := i.documentForArchive(ctx, row)
 	if err != nil {
 		return err
@@ -307,15 +325,90 @@ func (i *Indexer) IndexArchive(ctx context.Context, row sqlcgen.LocalArchive) er
 	return i.index.Upsert(ctx, []search.Document{doc})
 }
 
-// Rebuild clears and repopulates the index.
+// Rebuild clears and repopulates the index. It waits for a running rebuild and
+// serializes with the incremental indexer.
 func (i *Indexer) Rebuild(ctx context.Context, all bool, since time.Time, mailboxID *uuid.UUID) error {
-	if err := i.index.Reset(ctx); err != nil {
-		return err
+	i.rebuildMu.Lock()
+	defer i.rebuildMu.Unlock()
+	i.writeMu.Lock()
+	defer i.writeMu.Unlock()
+	return i.rebuild(ctx, all, since, mailboxID, nil)
+}
+
+// StartRebuild starts a full rebuild in the background and returns its task
+// id. It returns search.ErrRebuildInProgress when another rebuild is running.
+func (i *Indexer) StartRebuild(ctx context.Context) (uuid.UUID, error) {
+	if !i.rebuildMu.TryLock() {
+		return uuid.Nil, search.ErrRebuildInProgress
 	}
+	now := time.Now().UTC()
+	task, err := i.store.UpsertTask(ctx, sqlcgen.UpsertTaskParams{
+		ID: uuid.MustParse(platform.NewID()), Type: "search_index", Status: "running",
+		Unit: "documents", Message: "rebuilding search index", StartedAt: &now,
+	})
+	if err != nil {
+		i.rebuildMu.Unlock()
+		return uuid.Nil, err
+	}
+	i.publishTask(ctx, task)
+	go i.runRebuild(task.ID)
+	return task.ID, nil
+}
+
+func (i *Indexer) runRebuild(taskID uuid.UUID) {
+	defer i.forgetTask(taskID)
+	defer i.rebuildMu.Unlock()
+	i.writeMu.Lock()
+	defer i.writeMu.Unlock()
+
+	ctx := context.Background()
+	err := i.rebuild(ctx, true, time.Time{}, nil, func(done, total int) {
+		_ = i.store.UpdateTaskProgress(ctx, sqlcgen.UpdateTaskProgressParams{
+			ID: taskID, Done: int32(done), Total: int32(total), Message: "rebuilding search index",
+		})
+		i.publishTaskID(ctx, taskID)
+	})
+	if err != nil {
+		i.log.Error("rebuild search index", "error", err)
+		_ = i.store.FailTask(ctx, sqlcgen.FailTaskParams{ID: taskID, Error: err.Error()})
+		i.publishTaskID(ctx, taskID)
+		return
+	}
+	_ = i.store.CompleteTask(ctx, taskID)
+	i.publishTaskID(ctx, taskID)
+	i.hub.Publish("task.removed", map[string]any{"taskId": taskID.String()})
+	i.log.Info("search index rebuilt", "task", taskID)
+}
+
+func (i *Indexer) rebuild(ctx context.Context, all bool, since time.Time, mailboxID *uuid.UUID, progress func(done, total int)) error {
 	rows, err := i.store.ListAllMessages(ctx)
 	if err != nil {
 		return err
 	}
+	archives, err := i.store.ListAllArchivesForIndex(ctx)
+	if err != nil {
+		return err
+	}
+	messages := make([]sqlcgen.Message, 0, len(rows))
+	for _, msg := range rows {
+		if mailboxID != nil && msg.MailboxID != *mailboxID {
+			continue
+		}
+		if !since.IsZero() && msg.ReceivedAt.Before(since) {
+			continue
+		}
+		messages = append(messages, msg)
+	}
+	total := len(messages) + len(archives)
+
+	if err := i.index.Reset(ctx); err != nil {
+		return err
+	}
+	if progress != nil {
+		progress(0, total)
+	}
+
+	done := 0
 	batch := make([]search.Document, 0, 200)
 	flush := func() error {
 		if len(batch) == 0 {
@@ -324,16 +417,14 @@ func (i *Indexer) Rebuild(ctx context.Context, all bool, since time.Time, mailbo
 		if err := i.index.Upsert(ctx, batch); err != nil {
 			return err
 		}
+		done += len(batch)
 		batch = batch[:0]
+		if progress != nil {
+			progress(done, total)
+		}
 		return nil
 	}
-	for _, msg := range rows {
-		if mailboxID != nil && msg.MailboxID != *mailboxID {
-			continue
-		}
-		if !since.IsZero() && msg.ReceivedAt.Before(since) {
-			continue
-		}
+	for _, msg := range messages {
 		doc, err := i.documentForMessage(ctx, msg)
 		if err != nil {
 			continue
@@ -344,10 +435,6 @@ func (i *Indexer) Rebuild(ctx context.Context, all bool, since time.Time, mailbo
 				return err
 			}
 		}
-	}
-	archives, err := i.store.ListAllArchivesForIndex(ctx)
-	if err != nil {
-		return err
 	}
 	for _, row := range archives {
 		doc, err := i.documentForArchive(ctx, row)

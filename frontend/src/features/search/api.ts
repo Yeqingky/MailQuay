@@ -13,11 +13,21 @@ export type SearchParams = {
 };
 
 export type SearchResult = Schemas['MessagePage'];
+export type SearchReindex = Schemas['SearchReindex'];
 
 export const searchKeys = {
   all: ['search'] as const,
+  index: ['search', 'index'] as const,
   results: (params: SearchParams) => ['search', 'results', params] as const,
 };
+
+export async function fetchSearchIndex(): Promise<Schemas['SearchIndexInfo']> {
+  return unwrap(await api.GET('/search/index'));
+}
+
+export async function reindexSearch(): Promise<SearchReindex> {
+  return unwrap(await api.POST('/search/reindex'));
+}
 
 export async function searchMessages(params: SearchParams): Promise<SearchResult> {
   return unwrap(

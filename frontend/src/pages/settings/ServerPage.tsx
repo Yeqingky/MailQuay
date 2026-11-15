@@ -10,6 +10,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { Switch } from '@/components/ui/switch';
 import { toast } from '@/components/ui/toast';
 import { ErrorState, LoadingState } from '@/components/common/States';
 import { useErrorMessage } from '@/hooks/useErrorMessage';
@@ -36,6 +37,10 @@ interface ServerFormState {
   pop3IntervalSeconds: number;
   bodyPrefetchMaxBytes: number;
   maxAttachmentBytes: number;
+  networkAvatars: boolean;
+  gravatarAvatars: boolean;
+  bimiAvatars: boolean;
+  googleFaviconAvatars: boolean;
   logLevel: LogLevel;
 }
 
@@ -49,6 +54,10 @@ export function ServerSettingsPage() {
     pop3IntervalSeconds: 300,
     bodyPrefetchMaxBytes: 2 * MIB,
     maxAttachmentBytes: 25 * MIB,
+    networkAvatars: true,
+    gravatarAvatars: true,
+    bimiAvatars: true,
+    googleFaviconAvatars: true,
     logLevel: 'info',
   });
 
@@ -60,6 +69,10 @@ export function ServerSettingsPage() {
       pop3IntervalSeconds: settings.pop3IntervalSeconds,
       bodyPrefetchMaxBytes: settings.bodyPrefetchMaxBytes,
       maxAttachmentBytes: settings.maxAttachmentBytes,
+      networkAvatars: settings.networkAvatars,
+      gravatarAvatars: settings.gravatarAvatars,
+      bimiAvatars: settings.bimiAvatars,
+      googleFaviconAvatars: settings.googleFaviconAvatars,
       logLevel: settings.logLevel ?? 'info',
     });
   }, [query.data]);
@@ -109,6 +122,10 @@ export function ServerSettingsPage() {
       pop3IntervalSeconds: form.pop3IntervalSeconds,
       bodyPrefetchMaxBytes: form.bodyPrefetchMaxBytes,
       maxAttachmentBytes: form.maxAttachmentBytes,
+      networkAvatars: form.networkAvatars,
+      gravatarAvatars: form.gravatarAvatars,
+      bimiAvatars: form.bimiAvatars,
+      googleFaviconAvatars: form.googleFaviconAvatars,
       logLevel: form.logLevel,
     };
     save.mutate(body);
@@ -186,6 +203,65 @@ export function ServerSettingsPage() {
               value={form.maxAttachmentBytes}
               onChange={(event) => update('maxAttachmentBytes', Number(event.target.value))}
               className="w-36"
+            />
+          }
+        />
+      </SettingsSection>
+
+      <SettingsDivider />
+
+      <SettingsSection title={t('settings.server.avatars')}>
+        <SettingsRow
+          title={t('settings.server.networkAvatars')}
+          description={t('settings.server.networkAvatarsHint')}
+          htmlFor="server-network-avatars"
+          control={
+            <Switch
+              id="server-network-avatars"
+              checked={form.networkAvatars}
+              onCheckedChange={(enabled) => update('networkAvatars', enabled)}
+            />
+          }
+        />
+        <SettingsRow
+          className="ml-2 border-l pl-4"
+          title={t('settings.server.gravatarAvatars')}
+          description={t('settings.server.gravatarAvatarsHint')}
+          htmlFor="server-gravatar-avatars"
+          control={
+            <Switch
+              id="server-gravatar-avatars"
+              checked={form.gravatarAvatars}
+              onCheckedChange={(enabled) => update('gravatarAvatars', enabled)}
+              disabled={!form.networkAvatars}
+            />
+          }
+        />
+        <SettingsRow
+          className="ml-2 border-l pl-4"
+          title={t('settings.server.bimiAvatars')}
+          description={t('settings.server.bimiAvatarsHint')}
+          htmlFor="server-bimi-avatars"
+          control={
+            <Switch
+              id="server-bimi-avatars"
+              checked={form.bimiAvatars}
+              onCheckedChange={(enabled) => update('bimiAvatars', enabled)}
+              disabled={!form.networkAvatars}
+            />
+          }
+        />
+        <SettingsRow
+          className="ml-2 border-l pl-4"
+          title={t('settings.server.googleFaviconAvatars')}
+          description={t('settings.server.googleFaviconAvatarsHint')}
+          htmlFor="server-google-favicon-avatars"
+          control={
+            <Switch
+              id="server-google-favicon-avatars"
+              checked={form.googleFaviconAvatars}
+              onCheckedChange={(enabled) => update('googleFaviconAvatars', enabled)}
+              disabled={!form.networkAvatars}
             />
           }
         />

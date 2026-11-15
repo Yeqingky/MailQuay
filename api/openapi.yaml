@@ -640,25 +640,20 @@ paths:
           in: query
           required: true
           schema: { type: string }
-        - name: gravatar
-          in: query
-          required: false
-          schema: { type: boolean, default: true }
-        - name: favicon
-          in: query
-          required: false
-          schema: { type: boolean, default: true }
-        - name: bimi
-          in: query
-          required: false
-          schema: { type: boolean, default: true }
         - name: size
           in: query
           required: false
           schema: { type: integer, minimum: 16, maximum: 256, default: 80 }
       responses:
         '200':
-          description: Avatar for the email address, preferring Gravatar over the domain favicon.
+          description: 'Avatar for the email address, resolved on the server in this order: Gravatar, BIMI, then the sender domain favicon. Disabled sources are never contacted.'
+          headers:
+            Cache-Control:
+              description: Private browser cache policy for the avatar bytes.
+              schema: { type: string }
+            ETag:
+              description: Entity tag for conditional revalidation.
+              schema: { type: string }
           content:
             image/png:
               schema: { type: string, format: binary }
@@ -668,6 +663,8 @@ paths:
               schema: { type: string, format: binary }
             image/gif:
               schema: { type: string, format: binary }
+        '304':
+          description: Not modified; the cached avatar is still valid.
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { description: No avatar available for the email address. }
@@ -895,6 +892,30 @@ paths:
               schema: { $ref: '#/components/schemas/MessagePage' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /search/index:
+    get:
+      operationId: getSearchIndex
+      tags: [search]
+      responses:
+        '200':
+          description: Search index driver, mapping version, and document count.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SearchIndexInfo' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /search/reindex:
+    post:
+      operationId: reindexSearch
+      tags: [search]
+      responses:
+        '202':
+          description: Search index rebuild started.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SearchReindex' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/Conflict' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /tasks:
     get:
@@ -1801,6 +1822,19 @@ components:
         id: { type: integer, format: int64 }
         line: { type: string }
       required: [id, line]
+    SearchIndexInfo:
+      type: object
+      properties:
+        driver: { type: string }
+        mappingVersion: { type: integer }
+        documentCount: { type: integer, format: int64 }
+        available: { type: boolean }
+      required: [driver, mappingVersion, documentCount, available]
+    SearchReindex:
+      type: object
+      properties:
+        taskId: { type: string, format: uuid }
+      required: [taskId]
     ConcurrencySettings:
       type: object
       properties:

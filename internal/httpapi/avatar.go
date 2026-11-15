@@ -39,10 +39,11 @@ type avatarSettingsSource interface {
 	Current() settings.Values
 }
 
-// GetAvatar returns a sender, contact or mailbox avatar. Gravatar is tried
-// first; the sender domain favicon is the fallback. Misses return an empty 404
-// so the client can render its own placeholder without inspecting the status.
-// The backend settings decide which upstreams may be contacted at all.
+// GetAvatar returns a sender, contact or mailbox avatar. The server resolves
+// the source in this order: Gravatar, BIMI, then the sender domain favicon.
+// Misses return an empty 404 so the client can render its own placeholder
+// without inspecting the status. The backend settings decide which upstreams
+// may be contacted at all; the client only supplies the address and size.
 func (s *Server) GetAvatar(w http.ResponseWriter, r *http.Request, params oapi.GetAvatarParams) {
 	email, domain, ok := avatarEmail(params.Email)
 	if !ok {
@@ -50,9 +51,7 @@ func (s *Server) GetAvatar(w http.ResponseWriter, r *http.Request, params oapi.G
 		return
 	}
 	size := avatarSize(params.Size)
-	gravatarAllowed, bimiAllowed, faviconAllowed := avatarModules(
-		s.currentAvatarSettings(), params.Gravatar, params.Bimi, params.Favicon,
-	)
+	gravatarAllowed, bimiAllowed, faviconAllowed := avatarModules(s.currentAvatarSettings())
 	if !gravatarAllowed && !bimiAllowed && !faviconAllowed {
 		avatarNotFound(w)
 		return
@@ -64,7 +63,7 @@ func (s *Server) GetAvatar(w http.ResponseWriter, r *http.Request, params oapi.G
 		case err != nil:
 			s.logger.Warn("gravatar request failed", "domain", domain, "error", err)
 		case image != nil:
-			writeAvatar(w, image)
+			writeAvatar(w, r, image)
 			return
 		}
 	}
@@ -75,7 +74,7 @@ func (s *Server) GetAvatar(w http.ResponseWriter, r *http.Request, params oapi.G
 		case err != nil:
 			s.logger.Warn("bimi avatar failed", "domain", domain, "error", err)
 		case image != nil:
-			writeAvatar(w, image)
+			writeAvatar(w, r, image)
 			return
 		}
 	}
@@ -99,7 +98,7 @@ func (s *Server) GetAvatar(w http.ResponseWriter, r *http.Request, params oapi.G
 		avatarNotFound(w)
 		return
 	}
-	writeAvatar(w, image)
+	writeAvatar(w, r, image)
 }
 
 func (s *Server) currentAvatarSettings() settings.Values {
@@ -112,17 +111,11 @@ func (s *Server) currentAvatarSettings() settings.Values {
 	return settings.Defaults()
 }
 
-func avatarModules(values settings.Values, gravatar, bimi, favicon *bool) (bool, bool, bool) {
+func avatarModules(values settings.Values) (bool, bool, bool) {
 	if !values.NetworkAvatars {
 		return false, false, false
 	}
-	return values.GravatarAvatars && avatarModuleEnabled(gravatar),
-		values.BimiAvatars && avatarModuleEnabled(bimi),
-		values.GoogleFaviconAvatars && avatarModuleEnabled(favicon)
-}
-
-func avatarModuleEnabled(flag *bool) bool {
-	return flag == nil || *flag
+	return values.GravatarAvatars, values.BimiAvatars, values.GoogleFaviconAvatars
 }
 
 func gravatarURL(email string, size int) string {
@@ -242,16 +235,33 @@ func avatarSize(size *int) int {
 	}
 }
 
-func writeAvatar(w http.ResponseWriter, image *avatarImage) {
-	w.Header().Set("Content-Type", image.contentType)
-	w.Header().Set("Content-Length", strconv.Itoa(len(image.data)))
+func writeAvatar(w http.ResponseWriter, r *http.Request, image *avatarImage) {
+	sum := sha256.Sum256(image.data)
+	etag := `"` + hex.EncodeToString(sum[:]) + `"`
+	w.Header().Set("ETag", etag)
 	w.Header().Set("Cache-Control", "private, max-age=86400")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if avatarETagMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Type", image.contentType)
+	w.Header().Set("Content-Length", strconv.Itoa(len(image.data)))
 	if image.contentType == "image/svg+xml" {
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox")
 	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(image.data)
+}
+
+func avatarETagMatches(header, etag string) bool {
+	for _, value := range strings.Split(header, ",") {
+		value = strings.TrimPrefix(strings.TrimSpace(value), "W/")
+		if value == "*" || value == etag {
+			return true
+		}
+	}
+	return false
 }
 
 func avatarNotFound(w http.ResponseWriter) {

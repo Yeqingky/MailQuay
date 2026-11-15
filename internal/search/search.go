@@ -23,6 +23,8 @@ var (
 	ErrLocked = errors.New("search index is locked")
 	// ErrUnavailable means the index could not be opened or has been closed.
 	ErrUnavailable = errors.New("search index is unavailable")
+	// ErrRebuildInProgress means another search index rebuild is still running.
+	ErrRebuildInProgress = errors.New("search index rebuild is already running")
 	// ErrInvalidCursor means a pagination cursor is malformed or does not
 	// match the index sort order.
 	ErrInvalidCursor = errors.New("invalid search cursor")

@@ -149,6 +149,17 @@ describe('useEventStream', () => {
     expect(spy).toHaveBeenCalledWith({ queryKey: ['mailboxes'] });
   });
 
+  it('refreshes the search index status after a rebuild completes', () => {
+    const { client } = renderHarness();
+    act(() => currentSource().open());
+    const spy = vi.spyOn(client, 'invalidateQueries');
+
+    act(() => currentSource().emit('task.updated', { type: 'search_index', status: 'completed' }));
+    act(() => vi.advanceTimersByTime(1_500));
+
+    expect(spy).toHaveBeenCalledWith({ queryKey: ['search', 'index'] });
+  });
+
   it('recalibrates mailbox and task caches when the tab becomes visible', () => {
     const { client } = renderHarness();
     act(() => currentSource().open());

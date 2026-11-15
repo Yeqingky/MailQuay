@@ -376,7 +376,7 @@ frontend/
 | 账号 | 个人资料, 邮箱账号, 安全 |
 | 偏好 | 外观, 语言与时区, 快捷键 |
 | 邮件 | 同步与存储, 发送与草稿, 搜索, 性能与并发 |
-| 服务器 | 网络与访问, OAuth 应用, 日志 |
+| 服务器 | 网络与访问, 搜索索引, OAuth 应用 |
 | 关于 | 版本与诊断 |
 
 内容区约定:
@@ -393,8 +393,10 @@ frontend/
 - 发送与草稿页面控制已发送拉取开关, 草稿同步模式 (`local`/`pull`/`mirror`), 拉取间隔, 推送延迟, 写邮件窗口形态 (`in_app`/`new_window`) 和自动重试次数.
 - 自动重试次数设置 `send_retry_limit` 默认 3, 范围 0-10; 永久错误不重试.
 - 草稿本地自动保存 2 秒防抖, 最长 10 秒; 输入过程中不调用远端 IMAP.
-- 性能与并发页面显示检测到的 CPU, 内存和 cgroup 版本, 同步和拉取并发以及信封批大小可编辑, 搜索并发和索引批大小按检测结果只读显示.
-- 性能与并发页面提供"重新检测", 只刷新本地推荐值; 同步和拉取并发保存后立即作用于新任务.
+- 性能与并发页面显示检测到的 CPU, 内存和 cgroup 版本, 以及同步并发, 拉取并发和信封批大小.
+- 搜索索引页面顶部显示驱动, 索引版本和已索引数量, 下方提供自动调整, 搜索并发和索引批大小; 关闭自动调整后可编辑并保存.
+- 性能与并发页面提供"重新检测", 只刷新检测到的资源, 不修改手动配置值.
+- 网络与访问页面提供网络头像总开关和 Gravatar, BIMI, Google favicon 子开关; 保存后立即影响后续头像请求.
 
 ### 4.5 写邮件窗口
 
@@ -593,6 +595,8 @@ frontend/
 | `POST` | `/outbox/{id}/retry` | 重试失败记录, 继续使用原草稿 |
 | `POST` | `/outbox/{id}/cancel` | 取消发送或定时, 草稿保留 |
 | `GET` | `/search` | 结构化搜索: `q`, `mode=subject|all`, `accountId`, `mailboxId`, `recipient`, `sender`, `hasAttachment`; 游标分页 |
+| `GET` | `/search/index` | 搜索索引状态: 驱动, 映射版本, 已索引数量和可用性 |
+| `POST` | `/search/reindex` | 启动后台全文索引重建, 返回任务 ID; 已有重建运行时返回 `409` |
 | `GET` | `/tasks` | 读取任务状态和进度, 供操作/错误标签显示; 完成任务记录由服务端保留 24 小时 |
 | `DELETE` | `/tasks/{id}` | 删除单条任务记录, 立即从任务中心和日志中移除 |
 | `DELETE` | `/tasks?type=&accountId=` | 删除指定类型(可限定账号)的全部已完成和已取消记录, 用于合并行 |
@@ -604,7 +608,7 @@ frontend/
 | `POST` | `/attachments` | 上传草稿附件, 返回附件元数据 |
 | `GET` | `/settings` | 读取全局设置, 检测到的资源和生效并发 |
 | `PATCH` | `/settings` | 更新全局设置 |
-| `GET` | `/avatars` | 按邮箱代理获取头像; 后端按设置依次尝试 Gravatar, BIMI 和发信域名 favicon, 关闭的模块不会发起请求 |
+| `GET` | `/avatars` | 按邮箱获取头像; 前端只传 `email` 和 `size`, 后端按设置依次尝试 Gravatar, BIMI 和发信域名 favicon 并直接返回图片, 响应带 `Cache-Control` 和 `ETag` |
 | `POST` | `/settings/concurrency/detect` | 重新检测 cgroup 限制并返回建议并发, 不改变手动值 |
 | `GET` | `/events` | SSE 事件流 |
 

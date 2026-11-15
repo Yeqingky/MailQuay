@@ -37,6 +37,37 @@ func archiveSummary(row sqlcgen.LocalArchive) oapi.MessageSummary {
 	return summary
 }
 
+func (s *Server) GetSearchIndex(w http.ResponseWriter, r *http.Request) {
+	info := oapi.SearchIndexInfo{
+		Driver:         "bleve",
+		MappingVersion: int(search.MappingVersion()),
+	}
+	if s.index != nil {
+		if count, err := s.index.Count(); err == nil {
+			info.Available = true
+			info.DocumentCount = int64(count)
+		}
+	}
+	writeJSON(w, http.StatusOK, info)
+}
+
+func (s *Server) ReindexSearch(w http.ResponseWriter, r *http.Request) {
+	if s.reindex == nil {
+		s.error(w, r, http.StatusServiceUnavailable, "search_unavailable", "The search index is not available.")
+		return
+	}
+	taskID, err := s.reindex(r.Context())
+	if err != nil {
+		if errors.Is(err, search.ErrRebuildInProgress) {
+			s.error(w, r, http.StatusConflict, "rebuild_in_progress", "A search index rebuild is already running.")
+			return
+		}
+		s.internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, oapi.SearchReindex{TaskId: openapiUUID(taskID)})
+}
+
 func (s *Server) SearchMessages(w http.ResponseWriter, r *http.Request, params oapi.SearchMessagesParams) {
 	if s.index == nil {
 		s.error(w, r, http.StatusServiceUnavailable, "search_unavailable", "The search index is not available.")

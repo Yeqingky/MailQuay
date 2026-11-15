@@ -10,6 +10,7 @@ import { MailSettingsPage } from './settings/MailSettingsPage';
 import { PerformanceSettingsPage } from './settings/PerformancePage';
 import { OAuthSettingsPage } from './settings/OAuthPage';
 import { ServerSettingsPage } from './settings/ServerPage';
+import { SearchSettingsPage } from './settings/SearchPage';
 import { AboutSettingsPage } from './settings/AboutPage';
 
 const META: Record<SettingsGroup, { titleKey: string; descriptionKey: string }> = {
@@ -27,6 +28,10 @@ const META: Record<SettingsGroup, { titleKey: string; descriptionKey: string }> 
   server: {
     titleKey: 'settings.server.title',
     descriptionKey: 'settings.server.description',
+  },
+  search: {
+    titleKey: 'settings.searchIndex.title',
+    descriptionKey: 'settings.searchIndex.description',
   },
   oauth: {
     titleKey: 'settings.oauth.title',
@@ -60,6 +65,8 @@ export function SettingsPage() {
         return <PerformanceSettingsPage />;
       case 'server':
         return <ServerSettingsPage />;
+      case 'search':
+        return <SearchSettingsPage />;
       case 'oauth':
         return <OAuthSettingsPage />;
       case 'about':

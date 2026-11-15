@@ -3,7 +3,6 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Loader2, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { toast } from '@/components/ui/toast';
 import { ErrorState, LoadingState } from '@/components/common/States';
@@ -21,6 +20,8 @@ import {
   SettingsRow,
   SettingsSection,
 } from '@/features/settings/SettingsSection';
+import { NumberField } from '@/features/settings/NumberField';
+import { MetricCard } from '@/features/settings/MetricCard';
 
 interface ConcurrencyForm {
   syncConcurrency: number;
@@ -31,9 +32,6 @@ interface ConcurrencyForm {
   maxImapConnectionsPerServer: number;
   maxConcurrentSyncsPerServer: number;
   autoReconnect: boolean;
-  searchConcurrency: number;
-  indexBatchSize: number;
-  autoLocalConcurrency: boolean;
 }
 export function PerformanceSettingsPage() {
   const { t } = useTranslation();
@@ -49,9 +47,6 @@ export function PerformanceSettingsPage() {
     maxImapConnectionsPerServer: 8,
     maxConcurrentSyncsPerServer: 2,
     autoReconnect: true,
-    searchConcurrency: 1,
-    indexBatchSize: 50,
-    autoLocalConcurrency: true,
   });
 
   useEffect(() => {
@@ -65,9 +60,6 @@ export function PerformanceSettingsPage() {
       maxImapConnectionsPerServer: query.data.maxImapConnectionsPerServer,
       maxConcurrentSyncsPerServer: query.data.maxConcurrentSyncsPerServer,
       autoReconnect: query.data.autoReconnect,
-      searchConcurrency: query.data.searchConcurrency,
-      indexBatchSize: query.data.indexBatchSize,
-      autoLocalConcurrency: query.data.autoLocalConcurrency,
     });
   }, [query.data]);
 
@@ -123,14 +115,6 @@ export function PerformanceSettingsPage() {
       fail(`${t('settings.performance.envelopeBatchSize')}: 1–200`);
       return;
     }
-    if (form.searchConcurrency < 1 || form.searchConcurrency > 8) {
-      fail(`${t('settings.performance.searchConcurrency')}: 1–8`);
-      return;
-    }
-    if (form.indexBatchSize < 10 || form.indexBatchSize > 500) {
-      fail(`${t('settings.performance.indexBatchSize')}: 10–500`);
-      return;
-    }
     if (form.maxImapConnectionsPerAccount < 1 || form.maxImapConnectionsPerAccount > 3) {
       fail(`${t('settings.performance.maxImapConnectionsPerAccount')}: 1–3`);
       return;
@@ -151,9 +135,6 @@ export function PerformanceSettingsPage() {
       syncConcurrency: form.syncConcurrency,
       fetchConcurrency: form.fetchConcurrency,
       envelopeBatchSize: form.envelopeBatchSize,
-      searchConcurrency: form.searchConcurrency,
-      indexBatchSize: form.indexBatchSize,
-      autoLocalConcurrency: form.autoLocalConcurrency,
       maxImapConnectionsPerAccount: form.maxImapConnectionsPerAccount,
       imapWorkIdleTimeoutSeconds: form.imapWorkIdleTimeoutSeconds,
       maxImapConnectionsPerServer: form.maxImapConnectionsPerServer,
@@ -280,103 +261,11 @@ export function PerformanceSettingsPage() {
       </SettingsSection>
 
       <SettingsDivider />
-
-      <SettingsSection
-        title={t('settings.performance.local')}
-        description={t('settings.performance.localHint')}
-      >
-        <SettingsRow
-          htmlFor="performance-auto-local"
-          title={t('settings.performance.autoLocal')}
-          description={t('settings.performance.autoLocalHint')}
-          control={
-            <Switch
-              id="performance-auto-local"
-              checked={form.autoLocalConcurrency}
-              onCheckedChange={(enabled) => update('autoLocalConcurrency', enabled)}
-            />
-          }
-        />
-        <div className="mt-2 grid gap-3 sm:grid-cols-2">
-          <NumberField
-            id="performance-search"
-            label={t('settings.performance.searchConcurrency')}
-            value={
-              form.autoLocalConcurrency
-                ? settings.concurrency.searchConcurrency
-                : form.searchConcurrency
-            }
-            min={1}
-            max={8}
-            disabled={form.autoLocalConcurrency}
-            onChange={(value) => update('searchConcurrency', value)}
-          />
-          <NumberField
-            id="performance-index-batch"
-            label={t('settings.performance.indexBatchSize')}
-            value={
-              form.autoLocalConcurrency
-                ? settings.concurrency.indexBatchSize
-                : form.indexBatchSize
-            }
-            min={10}
-            max={500}
-            disabled={form.autoLocalConcurrency}
-            onChange={(value) => update('indexBatchSize', value)}
-          />
-        </div>
-      </SettingsSection>
-
-      <SettingsDivider />
       <div className="flex items-center gap-3 pt-4">
         <Button onClick={submit} disabled={save.isPending}>
           {save.isPending ? t('common.saving') : t('settings.performance.save')}
         </Button>
       </div>
-    </div>
-  );
-}
-
-function MetricCard({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-lg border bg-muted/20 p-3">
-      <p className="text-[11px] font-medium text-muted-foreground">{label}</p>
-      <p className="mt-0.5 text-sm font-semibold">{value}</p>
-    </div>
-  );
-}
-
-function NumberField({
-  id,
-  label,
-  value,
-  min,
-  max,
-  disabled,
-  onChange,
-}: {
-  id: string;
-  label: string;
-  value: number;
-  min: number;
-  max: number;
-  disabled?: boolean;
-  onChange: (value: number) => void;
-}) {
-  return (
-    <div className="space-y-1.5">
-      <label htmlFor={id} className="text-xs font-medium">
-        {label}
-      </label>
-      <Input
-        id={id}
-        type="number"
-        min={min}
-        max={max}
-        value={value}
-        disabled={disabled}
-        onChange={(event) => onChange(Number(event.target.value))}
-      />
     </div>
   );
 }

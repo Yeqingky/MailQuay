@@ -60,7 +60,7 @@ go run ./cmd/mailquay serve
 
 ### 3.2 搜索索引
 
-Bleve 索引默认位于 `./data/search/mailquay.bleve`, 首次启动自动创建. 重建:
+Bleve 索引默认位于 `./data/search`, 首次启动自动创建. 在"设置 > 搜索索引"点击"重建索引"会启动后台重建, 任务进度显示在任务中心; 也可以使用命令行:
 
 ```sh
 go run ./cmd/mailquay search reindex --all

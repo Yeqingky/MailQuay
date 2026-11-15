@@ -102,6 +102,21 @@ export function useEventStream(enabled = true): void {
       if (event.type.startsWith('message.') || event.type === 'mailbox.updated') {
         publishMailEvent(event.type, parseEventPayload(event.data));
       }
+      if (event.type === 'task.updated') {
+        const payload = parseEventPayload(event.data);
+        if (
+          payload !== null &&
+          typeof payload === 'object' &&
+          'type' in payload &&
+          'status' in payload &&
+          payload.type === 'search_index' &&
+          payload.status === 'completed'
+        ) {
+          apply({ invalidate });
+          invalidate(['search', 'index'], TASK_REFRESH_MS);
+          return;
+        }
+      }
       apply({ invalidate });
     };
 

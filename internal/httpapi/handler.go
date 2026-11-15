@@ -31,6 +31,10 @@ import (
 	syncservice "github.com/Yeqingky/MailQuay/internal/sync"
 )
 
+// SearchRebuildFunc starts an asynchronous search index rebuild and returns
+// the task id that tracks it.
+type SearchRebuildFunc func(ctx context.Context) (uuid.UUID, error)
+
 // Server implements the generated HTTP interface.
 type Server struct {
 	store          *store.Store
@@ -44,6 +48,7 @@ type Server struct {
 	avatarSettings avatarSettingsSource
 	sync           *syncservice.Service
 	index          *search.Index
+	reindex        SearchRebuildFunc
 	hub            *events.Hub
 	blobs          *storage.Store
 	logger         *slog.Logger
@@ -56,13 +61,13 @@ type Server struct {
 // NewServer builds the HTTP server.
 func NewServer(st *store.Store, cfg *config.Config, authSvc *auth.Service, accounts *account.Service,
 	mailboxes *mailbox.Service, messages *message.Service, composeSvc *compose.Service,
-	settingsSvc *settings.Service, syncSvc *syncservice.Service, index *search.Index, hub *events.Hub,
-	blobs *storage.Store, logger *slog.Logger, cipher *crypto.Cipher, logs *platform.LogBuffer,
+	settingsSvc *settings.Service, syncSvc *syncservice.Service, index *search.Index, reindex SearchRebuildFunc,
+	hub *events.Hub, blobs *storage.Store, logger *slog.Logger, cipher *crypto.Cipher, logs *platform.LogBuffer,
 	pushSvc *push.Service) *Server {
 	return &Server{
 		store: st, cfg: cfg, auth: authSvc, accounts: accounts, mailboxes: mailboxes,
 		messages: messages, compose: composeSvc, settings: settingsSvc, avatarSettings: settingsSvc, sync: syncSvc,
-		index: index, hub: hub, blobs: blobs, logger: logger, cipher: cipher, logs: logs, push: pushSvc,
+		index: index, reindex: reindex, hub: hub, blobs: blobs, logger: logger, cipher: cipher, logs: logs, push: pushSvc,
 		oauth: NewOAuth(cfg, settingsSvc, st, accounts, cipher),
 	}
 }

@@ -724,6 +724,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/search/index": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getSearchIndex"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/search/reindex": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["reindexSearch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/tasks": {
         parameters: {
             query?: never;
@@ -1422,6 +1454,17 @@ export interface components {
             /** Format: int64 */
             id: number;
             line: string;
+        };
+        SearchIndexInfo: {
+            driver: string;
+            mappingVersion: number;
+            /** Format: int64 */
+            documentCount: number;
+            available: boolean;
+        };
+        SearchReindex: {
+            /** Format: uuid */
+            taskId: string;
         };
         ConcurrencySettings: {
             syncConcurrency: number;
@@ -2605,9 +2648,6 @@ export interface operations {
         parameters: {
             query: {
                 email: string;
-                gravatar?: boolean;
-                favicon?: boolean;
-                bimi?: boolean;
                 size?: number;
             };
             header?: never;
@@ -2616,9 +2656,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Avatar for the email address, preferring Gravatar over the domain favicon. */
+            /** @description Avatar for the email address, resolved on the server in this order: Gravatar, BIMI, then the sender domain favicon. Disabled sources are never contacted. */
             200: {
                 headers: {
+                    /** @description Private browser cache policy for the avatar bytes. */
+                    "Cache-Control"?: string;
+                    /** @description Entity tag for conditional revalidation. */
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -2627,6 +2671,13 @@ export interface operations {
                     "image/webp": string;
                     "image/gif": string;
                 };
+            };
+            /** @description Not modified; the cached avatar is still valid. */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
@@ -2940,6 +2991,50 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getSearchIndex: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Search index driver, mapping version, and document count. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SearchIndexInfo"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    reindexSearch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Search index rebuild started. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SearchReindex"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            409: components["responses"]["Conflict"];
             503: components["responses"]["ServiceUnavailable"];
         };
     };

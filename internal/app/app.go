@@ -178,7 +178,7 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		st.Close()
 		return nil, err
 	}
-	server := httpapi.NewServer(st, cfg, authSvc, accounts, mailboxes, messages, composeSvc, settingsSvc, syncSvc, index, hub, blobs, logger, cipher, logs, pushSvc)
+	server := httpapi.NewServer(st, cfg, authSvc, accounts, mailboxes, messages, composeSvc, settingsSvc, syncSvc, index, indexer.StartRebuild, hub, blobs, logger, cipher, logs, pushSvc)
 	handler := httpapi.NewRouter(server, hub, logger)
 	httpServer := &http.Server{
 		Addr:              cfg.ListenAddr,

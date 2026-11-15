@@ -1,11 +1,13 @@
 package httpapi
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/google/uuid"
 
 	"github.com/Yeqingky/MailQuay/internal/httpapi/oapi"
+	"github.com/Yeqingky/MailQuay/internal/search"
 	"github.com/Yeqingky/MailQuay/internal/store/sqlcgen"
 )
 
@@ -120,7 +122,18 @@ func (s *Server) RetryTask(w http.ResponseWriter, r *http.Request, id openapiUUI
 			}
 		}
 	case "search_index":
-		// Search jobs retry automatically; resetting the failed row is enough.
+		if s.reindex == nil {
+			s.error(w, r, http.StatusServiceUnavailable, "search_unavailable", "The search index is not available.")
+			return
+		}
+		if _, err := s.reindex(r.Context()); err != nil {
+			if errors.Is(err, search.ErrRebuildInProgress) {
+				s.error(w, r, http.StatusConflict, "rebuild_in_progress", "A search index rebuild is already running.")
+				return
+			}
+			s.internal(w, r, err)
+			return
+		}
 	default:
 		if task.AccountID != nil {
 			s.sync.TriggerAccount(*task.AccountID)

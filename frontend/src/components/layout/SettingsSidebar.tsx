@@ -7,6 +7,7 @@ import {
   Mail,
   Network,
   Palette,
+  Search,
   Server,
   Settings,
   SlidersHorizontal,
@@ -23,6 +24,7 @@ export type SettingsGroup =
   | 'mail'
   | 'performance'
   | 'server'
+  | 'search'
   | 'oauth'
   | 'about';
 
@@ -33,6 +35,7 @@ const SETTINGS_GROUPS: Record<SettingsGroup, true> = {
   mail: true,
   performance: true,
   server: true,
+  search: true,
   oauth: true,
   about: true,
 };
@@ -109,6 +112,13 @@ export const SETTINGS_NAV: NavGroup[] = [
         labelKey: 'settings.nav.server',
         descriptionKey: 'settings.items.server',
         icon: Network,
+      },
+      {
+        group: 'search',
+        href: '/settings/search',
+        labelKey: 'settings.nav.search',
+        descriptionKey: 'settings.items.search',
+        icon: Search,
       },
       {
         group: 'oauth',
