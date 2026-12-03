@@ -493,7 +493,7 @@ frontend/
 - `accounts(email)` 在 `deleted_at IS NULL` 时唯一, 允许删除后重新添加同一邮箱.
 - `mailboxes(account_id, path)` 唯一; `messages(mailbox_id, uid)` 在 `uid` 非空时唯一, `messages(mailbox_id, pop3_uidl)` 在 `pop3_uidl` 非空时唯一.
 - `messages(account_id, received_at DESC, id DESC)` 支持统一收件箱游标分页.
-- `messages(thread_id, sent_at)` 支持会话视图; `messages(account_id, lower(trim(both '<>' from message_id_header)))` 支持按引用链查找父消息.
+- `messages(thread_id, sent_at)` 支持会话视图; `messages(account_id, lower(trim(both '<>' from message_id_header)))` 支持按引用链查找父消息; `messages(account_id, in_reply_to)` 和 `references_list` 的 GIN 索引支持会话归并查找, 引用以规范化的小写 Message-ID 存储.
 - `messages(mailbox_id, flags)` 部分索引用于未读计数; `messages(account_id, local_flag)` 过滤本地标记.
 - `messages(account_id, dedupe_key)` 支持"全部/未读/标记"和搜索去重; `dedupe_key` 在入库时按稳定消息 ID, Message-ID, 原文哈希, UID 的优先级生成.
 - `outbox(status, next_attempt_at)` 支持 worker 领取.

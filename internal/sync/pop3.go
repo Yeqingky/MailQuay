@@ -192,8 +192,8 @@ func (s *Service) importPOP3Message(ctx context.Context, client *pop3client.Clie
 		}
 		row, err := q.UpsertPOP3Message(ctx, sqlcgen.UpsertPOP3MessageParams{
 			ID: uuid.MustParse(platform.NewID()), AccountID: acct.ID, MailboxID: mb.ID, Pop3Uidl: &uidl,
-			MessageIDHeader: parsed.MessageID, DedupeKey: dedupe, InReplyTo: parsed.InReplyTo,
-			ReferencesList: parsed.References, Subject: parsed.Subject, FromAddr: fromJSON,
+			MessageIDHeader: parsed.MessageID, DedupeKey: dedupe, InReplyTo: message.NormalizeMessageID(parsed.InReplyTo),
+			ReferencesList: message.NormalizeReferences(parsed.References), Subject: parsed.Subject, FromAddr: fromJSON,
 			ToAddrs: toJSON, CcAddrs: ccJSON, BccAddrs: bccJSON, SentAt: sentAt,
 			ReceivedAt: received, Size: int64(len(raw)), Flags: []string{}, Snippet: snippet(parsed),
 			HasAttachments: len(parsed.Attachments) > 0, RawSha256: rawSHA,
@@ -207,6 +207,7 @@ func (s *Service) importPOP3Message(ctx context.Context, client *pop3client.Clie
 			if err := q.UpdateMessageThread(ctx, sqlcgen.UpdateMessageThreadParams{ID: row.ID, ThreadID: threadID}); err != nil {
 				return err
 			}
+			inserted.ThreadID = threadID
 			if err := q.IncrementThread(ctx, sqlcgen.IncrementThreadParams{ID: *threadID, LastMessageAt: received}); err != nil {
 				return err
 			}

@@ -13,6 +13,22 @@ import (
 	"github.com/Yeqingky/MailQuay/internal/store/sqlcgen"
 )
 
+// NormalizeReferences canonicalizes Message-ID references for storage. The
+// resolver and the thread indexes compare the canonical lowercase form without
+// angle brackets, so every write path must store that form.
+func NormalizeReferences(refs []string) []string {
+	if len(refs) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(refs))
+	for _, raw := range refs {
+		if id := normalizeMessageID(raw); id != "" {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 // ResolveThread picks the conversation a newly stored message belongs to.
 // Threads are account-scoped, so only messages of the same account can join.
 // Resolution follows the References/In-Reply-To chain, then messages that

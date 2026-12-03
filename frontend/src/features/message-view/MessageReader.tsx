@@ -341,9 +341,12 @@ export function MessageReader({
   const messageError = useErrorMessage();
   const { launch } = useComposeLauncher();
   const [expandedId, setExpandedId] = useState(messageId);
+  // Keep the conversation mounted while the next expanded message loads; its
+  // detail query is briefly pending, and dropping the thread id would collapse
+  // the whole view into a loading state.
+  const [threadId, setThreadId] = useState<string | null>(null);
   const detail = useMessageDetail(expandedId);
   const body = useMessageBody(expandedId);
-  const threadId = detail.data?.threadId ?? null;
   const thread = useMessageThread(threadId);
   const threadMessages = thread.data ? sortedThread(thread.data) : null;
   const conversationMessages =
@@ -367,6 +370,10 @@ export function MessageReader({
   useEffect(() => {
     setExpandedId(messageId);
   }, [messageId]);
+
+  useEffect(() => {
+    if (detail.data?.threadId) setThreadId(detail.data.threadId);
+  }, [detail.data?.threadId]);
 
   useEffect(() => {
     setDetailsOpen(false);
@@ -435,44 +442,59 @@ export function MessageReader({
   });
 
   useEffect(() => {
-    if (readOnly) return;
+    if (readOnly || message?.mailboxRole === 'sent') return;
     if (!message || !message.unread || markedReadRef.current.has(message.id)) return;
     markedReadRef.current.add(message.id);
     update.mutate({ unread: false });
     // The mutation object is stable enough here; this runs once per expanded message.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [message?.id, message?.unread, readOnly]);
+  }, [message?.id, message?.mailboxRole, message?.unread, readOnly]);
 
   useEffect(() => {
     if (!threadId) return;
     const key = messageKeys.thread(threadId);
+    let refreshTimer: number | undefined;
+    // The server owns conversation dedupe: a new message or copy may replace
+    // an existing card, so refetch the thread at most once per window instead
+    // of appending by row id.
+    const scheduleRefresh = () => {
+      if (refreshTimer !== undefined) return;
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = undefined;
+        void queryClient.invalidateQueries({ queryKey: key });
+      }, 1_000);
+    };
     const unsubscribeNew = subscribeMailEvent<MessageEventPayload>('message.new', (payload) => {
       const summary = readEventMessage(payload?.message);
       if (!summary || summary.threadId !== threadId) return;
-      queryClient.setQueryData<MessageSummary[]>(key, (previous) => {
-        if (!previous) return previous;
-        if (previous.some((entry) => entry.id === summary.id)) return previous;
-        return sortedThread([...previous, summary]);
-      });
+      scheduleRefresh();
     });
-    const unsubscribeRemoved = subscribeMailEvent<MessageEventPayload>(
-      'message.removed',
+    const unsubscribeRemoved = subscribeMailEvent<MessageEventPayload>('message.removed', () => {
+      scheduleRefresh();
+    });
+    // Bulk syncs announce the mailbox instead of each message; refresh the
+    // open conversation when the account matches.
+    const unsubscribeMailbox = subscribeMailEvent<MessageEventPayload>(
+      'mailbox.updated',
       (payload) => {
-        if (!payload?.messageId) return;
-        queryClient.setQueryData<MessageSummary[]>(key, (previous) =>
-          previous ? previous.filter((entry) => entry.id !== payload.messageId) : previous,
-        );
+        if (!payload) return;
+        if (message?.accountId && payload.accountId && payload.accountId !== message.accountId) {
+          return;
+        }
+        scheduleRefresh();
       },
     );
     const unsubscribeReconnect = subscribeMailEvent('stream.reconnected', () => {
       void queryClient.invalidateQueries({ queryKey: key });
     });
     return () => {
+      if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
       unsubscribeNew();
       unsubscribeRemoved();
+      unsubscribeMailbox();
       unsubscribeReconnect();
     };
-  }, [queryClient, threadId]);
+  }, [message?.accountId, queryClient, threadId]);
 
   const archive = useMutation({
     mutationFn: () => archiveMessage(activeId),
@@ -701,7 +723,7 @@ export function MessageReader({
           className="px-3 py-3 md:px-4"
         >
           <h1 className="px-1 pb-3 text-base font-semibold leading-snug md:text-lg">
-            {message?.subject ?? conversationMessages[0]?.subject}
+            {conversationMessages[0].subject}
           </h1>
           <div className="space-y-2 pb-4">
             {conversationMessages.map((summary) => {

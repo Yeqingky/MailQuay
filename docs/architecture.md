@@ -198,7 +198,7 @@ IMAP 连接池:
 会话归并:
 
 - 会话只在一个账号内归并, 跨账号邮件不合并.
-- 归并顺序: 从后往前按 `References`/`In-Reply-To` 查找已存消息, 命中则加入其 thread; 未命中时, 引用同一 Message-ID 的兄弟消息归并到一起; 父消息晚于子消息入库时, 通过子消息的引用收养; 都没有时新建 thread. 不启用主题回退, 避免同主题的不同对话误并.
+- 引用和 `In-Reply-To` 入库时规范化为小写, 去掉尖括号, 并用 GIN 和 `(account_id, in_reply_to)` 索引查找; 归并顺序为从后往前按 `References`/`In-Reply-To` 查找已存消息, 命中则加入其 thread; 未命中时, 引用同一 Message-ID 的兄弟消息归并到一起; 父消息晚于子消息入库时, 通过子消息的引用收养; 都没有时新建 thread. 不启用主题回退, 避免同主题的不同对话误并.
 - IMAP 入库在插入事务内归并; POP3 先 upsert 再回写 thread; 本地保存的已发送副本在发送成功入库时走同一套归并.
 - 每次启动检查 `thread_rebuild_version`; 首次运行按引用链重建会话并刷新 `threads.message_count`, 合并历史拆分; 重复运行幂等.
 - `GET /threads/{id}` 按 `dedupe_key` 去重多文件夹副本, 优先已发送和收件箱副本, 按写入时间升序返回.

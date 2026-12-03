@@ -17,6 +17,7 @@ ON CONFLICT (mailbox_id, uid) WHERE uid IS NOT NULL DO UPDATE SET
     dedupe_key = EXCLUDED.dedupe_key,
     in_reply_to = EXCLUDED.in_reply_to,
     references_list = EXCLUDED.references_list,
+    thread_id = COALESCE(messages.thread_id, EXCLUDED.thread_id),
     subject = EXCLUDED.subject,
     from_addr = EXCLUDED.from_addr,
     to_addrs = EXCLUDED.to_addrs,
@@ -181,27 +182,19 @@ ORDER BY received_at DESC;
 -- name: FindMessageReferencingHeader :one
 SELECT * FROM messages
 WHERE account_id = sqlc.arg(account_id)
-  AND message_id_header <> ''
   AND (
-      lower(trim(both '<>' from in_reply_to)) = lower(sqlc.arg(msg_id))
-      OR EXISTS (
-          SELECT 1 FROM unnest(references_list) AS ref
-          WHERE lower(trim(both '<>' from ref)) = lower(sqlc.arg(msg_id))
-      )
+      in_reply_to = sqlc.arg(msg_id)::text
+      OR references_list @> ARRAY[sqlc.arg(msg_id)::text]
   )
 ORDER BY received_at DESC LIMIT 1;
 
 -- name: FindMessageSharingReferences :one
 SELECT * FROM messages
 WHERE account_id = sqlc.arg(account_id)
-  AND message_id_header <> ''
   AND thread_id IS NOT NULL
   AND (
-      lower(trim(both '<>' from in_reply_to)) = ANY(sqlc.arg(ids)::text[])
-      OR EXISTS (
-          SELECT 1 FROM unnest(references_list) AS ref
-          WHERE lower(trim(both '<>' from ref)) = ANY(sqlc.arg(ids)::text[])
-      )
+      in_reply_to = ANY(sqlc.arg(ids)::text[])
+      OR references_list && sqlc.arg(ids)::text[]
   )
 ORDER BY received_at DESC LIMIT 1;
 
@@ -262,7 +255,8 @@ WHERE mailbox_id = sqlc.arg(mailbox_id) AND uid = sqlc.arg(uid)::bigint
 -- name: FindMovedMessageByHeader :one
 SELECT * FROM messages
 WHERE mailbox_id = sqlc.arg(mailbox_id) AND uid IS NULL
-  AND message_id_header <> '' AND message_id_header = sqlc.arg(message_id_header)
+  AND message_id_header <> ''
+  AND lower(trim(both '<>' from message_id_header)) = lower(trim(both '<>' from sqlc.arg(message_id_header)::text))
 ORDER BY created_at DESC
 LIMIT 1;
 

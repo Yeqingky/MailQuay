@@ -108,12 +108,20 @@ describe('MessageReader conversation', () => {
     expect(screen.getByText('sent snippet 5')).toBeInTheDocument();
     expect(screen.getByText(/Sent|已发送/)).toBeInTheDocument();
 
+    const pendingDetail = Promise.withResolvers<Schemas['MessageDetail']>();
+    vi.mocked(fetchMessage).mockImplementation(async (id) =>
+      id === 'm2' ? pendingDetail.promise : detail(id),
+    );
     const sentRow = screen.getByRole('button', { name: /Me/ });
     await userEvent.click(sentRow);
 
+    // The conversation stays mounted while the next message detail loads.
+    expect(screen.getByText('inbox snippet 10')).toBeVisible();
+    expect(vi.mocked(fetchMessage)).toHaveBeenCalledWith('m2');
+
+    pendingDetail.resolve(detail('m2'));
     await waitFor(() => {
       expect(document.querySelector('iframe')?.getAttribute('srcdoc')).toContain('Body m2');
     });
-    expect(vi.mocked(fetchMessage)).toHaveBeenCalledWith('m2');
   });
 });

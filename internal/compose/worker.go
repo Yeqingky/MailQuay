@@ -330,7 +330,8 @@ func (s *Service) storeLocalSent(ctx context.Context, acct sqlcgen.Account, draf
 	msg := sqlcgen.InsertMessageParams{
 		ID: uuid.MustParse(platform.NewID()), AccountID: acct.ID, MailboxID: sent.ID,
 		Uid: nil, Pop3Uidl: nil, Modseq: nil, MessageIDHeader: headerID,
-		ProviderMsgID: "", DedupeKey: dedupe, InReplyTo: draft.InReplyTo,
+		ProviderMsgID: "", DedupeKey: dedupe, InReplyTo: message.NormalizeMessageID(draft.InReplyTo),
+		ReferencesList: message.NormalizeReferences(headers.References),
 		Subject: headers.Subject, FromAddr: fromJSON, ToAddrs: toJSON, CcAddrs: ccJSON, BccAddrs: bccJSON,
 		SentAt: &received, ReceivedAt: received, Size: int64(len(raw)), Flags: []string{"\\Seen"},
 		Keywords: []string{}, LocalFlag: false, PreservedAt: nil, Snippet: truncateRunes(draft.BodyText, 180),

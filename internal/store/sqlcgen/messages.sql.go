@@ -271,13 +271,9 @@ func (q *Queries) FindMessageByUID(ctx context.Context, arg FindMessageByUIDPara
 const findMessageReferencingHeader = `-- name: FindMessageReferencingHeader :one
 SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at FROM messages
 WHERE account_id = $1
-  AND message_id_header <> ''
   AND (
-      lower(trim(both '<>' from in_reply_to)) = lower($2)
-      OR EXISTS (
-          SELECT 1 FROM unnest(references_list) AS ref
-          WHERE lower(trim(both '<>' from ref)) = lower($2)
-      )
+      in_reply_to = $2::text
+      OR references_list @> ARRAY[$2::text]
   )
 ORDER BY received_at DESC LIMIT 1
 `
@@ -329,14 +325,10 @@ func (q *Queries) FindMessageReferencingHeader(ctx context.Context, arg FindMess
 const findMessageSharingReferences = `-- name: FindMessageSharingReferences :one
 SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at FROM messages
 WHERE account_id = $1
-  AND message_id_header <> ''
   AND thread_id IS NOT NULL
   AND (
-      lower(trim(both '<>' from in_reply_to)) = ANY($2::text[])
-      OR EXISTS (
-          SELECT 1 FROM unnest(references_list) AS ref
-          WHERE lower(trim(both '<>' from ref)) = ANY($2::text[])
-      )
+      in_reply_to = ANY($2::text[])
+      OR references_list && $2::text[]
   )
 ORDER BY received_at DESC LIMIT 1
 `
@@ -453,7 +445,8 @@ func (q *Queries) FindMessagesByHeaders(ctx context.Context, arg FindMessagesByH
 const findMovedMessageByHeader = `-- name: FindMovedMessageByHeader :one
 SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at FROM messages
 WHERE mailbox_id = $1 AND uid IS NULL
-  AND message_id_header <> '' AND message_id_header = $2
+  AND message_id_header <> ''
+  AND lower(trim(both '<>' from message_id_header)) = lower(trim(both '<>' from $2::text))
 ORDER BY created_at DESC
 LIMIT 1
 `
@@ -625,6 +618,7 @@ ON CONFLICT (mailbox_id, uid) WHERE uid IS NOT NULL DO UPDATE SET
     dedupe_key = EXCLUDED.dedupe_key,
     in_reply_to = EXCLUDED.in_reply_to,
     references_list = EXCLUDED.references_list,
+    thread_id = COALESCE(messages.thread_id, EXCLUDED.thread_id),
     subject = EXCLUDED.subject,
     from_addr = EXCLUDED.from_addr,
     to_addrs = EXCLUDED.to_addrs,

@@ -401,7 +401,7 @@ func (s *Service) storeIMAPEnvelope(ctx context.Context, acct sqlcgen.Account, m
 		ID: uuid.MustParse(platform.NewID()), AccountID: acct.ID, MailboxID: mb.ID,
 		Uid: &uid, Pop3Uidl: nil, Modseq: int64Ptr(int64(env.ModSeq)),
 		MessageIDHeader: env.MessageID, ProviderMsgID: env.GMailID, DedupeKey: dedupe,
-		InReplyTo: env.InReplyTo, ReferencesList: env.References,
+		InReplyTo: message.NormalizeMessageID(env.InReplyTo), ReferencesList: message.NormalizeReferences(env.References),
 		Subject: env.Subject, FromAddr: fromJSON, ToAddrs: toJSON, CcAddrs: ccJSON, BccAddrs: bccJSON,
 		SentAt: sentAt, ReceivedAt: received.UTC(), Size: int64(env.Size),
 		Flags: emptyIfNil(env.Flags), Keywords: []string{}, LocalFlag: false, PreservedAt: nil,
