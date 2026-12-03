@@ -223,8 +223,11 @@ const en = {
   notifications: {
     newMessages_one: '{{count}} new message',
     newMessages_other: '{{count}} new messages',
-    prompt: 'Turn on browser notifications',
-    enable: 'Enable',
+    prompt: 'Browser notification warning',
+    warning: 'Browser notifications are disabled in this browser.',
+    enabled: 'Browser notifications are enabled.',
+    enable: 'Enable notifications',
+    ignore: 'Ignore',
   },
   reader: {
     noSelectionTitle: 'Select a message',

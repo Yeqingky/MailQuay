@@ -22,7 +22,7 @@ test('signs out, signs back in, and shows the notification prompt', async ({ pag
   await expect(page).toHaveURL('/');
   await expect(page.getByRole('navigation', { name: 'Navigation' })).toBeVisible();
 
-  const prompt = page.getByRole('region', { name: 'Turn on browser notifications' });
+  const prompt = page.getByRole('region', { name: 'Browser notification warning' });
   await expect(prompt).toBeVisible();
   await prompt.getByRole('button', { name: 'Close' }).click();
   await expect(prompt).toBeHidden();

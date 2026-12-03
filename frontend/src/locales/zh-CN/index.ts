@@ -223,8 +223,11 @@ const zhCN = {
   notifications: {
     newMessages_one: '{{count}} 封新邮件',
     newMessages_other: '{{count}} 封新邮件',
-    prompt: '开启浏览器通知',
-    enable: '启用',
+    prompt: '浏览器通知提醒',
+    warning: '浏览器通知在这个浏览器中已被禁用.',
+    enabled: '浏览器通知已启用.',
+    enable: '启用通知',
+    ignore: '忽略',
   },
   reader: {
     noSelectionTitle: '选择一封邮件',

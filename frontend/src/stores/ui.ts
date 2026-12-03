@@ -35,8 +35,10 @@ interface UiState {
   pushActive: boolean;
   setPushActive: (active: boolean) => void;
   notificationPromptRequested: boolean;
+  notificationPromptIgnored: boolean;
   requestNotificationPrompt: () => void;
   dismissNotificationPrompt: () => void;
+  ignoreNotificationPrompt: () => void;
 }
 
 export const useUiStore = create<UiState>()(
@@ -77,8 +79,11 @@ export const useUiStore = create<UiState>()(
       pushActive: false,
       setPushActive: (pushActive) => set({ pushActive }),
       notificationPromptRequested: false,
+      notificationPromptIgnored: false,
       requestNotificationPrompt: () => set({ notificationPromptRequested: true }),
       dismissNotificationPrompt: () => set({ notificationPromptRequested: false }),
+      ignoreNotificationPrompt: () =>
+        set({ notificationPromptRequested: false, notificationPromptIgnored: true }),
     }),
     {
       name: 'mailquay:ui',
@@ -89,6 +94,7 @@ export const useUiStore = create<UiState>()(
         expandedAccounts: state.expandedAccounts,
         expandedOther: state.expandedOther,
         desktopNotifications: state.desktopNotifications,
+        notificationPromptIgnored: state.notificationPromptIgnored,
         notificationSound: state.notificationSound,
         autoLoadRemoteImages: state.autoLoadRemoteImages,
       }),
