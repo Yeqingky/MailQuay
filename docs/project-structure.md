@@ -58,12 +58,12 @@ MailQuay/
 │   ├── message/                     # 元数据, 标志, 移动, 删除, 线程
 │   ├── compose/                     # 草稿, 发信, outbox
 │   ├── sync/                        # 调度器, 每账号 worker, 操作队列
-│   ├── mailsession/                 # 每账号 IMAP 工作连接, 串行队列与交互插队
+│   ├── mailsession/                 # 每账号 IMAP 连接池, 常驻 IDLE 与按需工作连接
 │   ├── imapclient/                  # go-imap 封装, IDLE, QRESYNC, 重连
 │   ├── pop3client/                  # POP3 协议实现, UIDL, TOP, RETR, DELE, 轮询
-│   ├── smtpclient/                  # SMTP 提交, STARTTLS, XOAUTH2
+│   ├── smtpclient/                  # SMTP 提交, 可复用会话, STARTTLS, XOAUTH2
 │   ├── mime/                        # 解析, 正文提取, 附件, HTML 清洗
-│   ├── netpace/                     # 按远端主机排队出站建连, 避免触发服务商限速
+│   ├── netpace/                     # 按远端主机排队出站建连和同步并发, 避免触发服务商限速
 │   ├── storage/                     # 内容寻址 blob 与正文文本缓存
 │   ├── store/                       # pgxpool, sqlc 查询, 事务
 │   ├── search/                      # Bleve 索引, 查询解析, 重建
@@ -110,10 +110,10 @@ MailQuay/
 | `internal/sync` | 账号调度, 初次与增量同步, 操作队列, 对账 | `imapclient`, `pop3client`, `mime`, `store`, `storage`, `events`, `search`, `netpace`, `mailsession` |
 | `internal/imapclient` | 连接管理, IDLE, FETCH, STORE, MOVE, APPEND | `crypto`, `platform` |
 | `internal/pop3client` | 连接管理, STAT, UIDL, TOP, RETR, DELE | `crypto`, `platform` |
-| `internal/smtpclient` | TLS 建连, 认证, 提交 | `crypto`, `platform` |
+| `internal/smtpclient` | TLS 建连, 认证, 提交, 每账号连接复用 | `crypto`, `platform` |
 | `internal/mime` | 流式解析, 纯文本提取, 附件元数据, HTML 白名单清洗 | `platform` |
-| `internal/netpace` | 按远端主机对出站建连排队 | 无 |
-| `internal/mailsession` | 每账号复用一条 IMAP 工作连接, 串行命令, 交互插队 | `imapclient` |
+| `internal/netpace` | 按远端主机对出站建连排队, 同步并发与限流退避 | 无 |
+| `internal/mailsession` | 每账号最多 5 条 IMAP 连接: 常驻 IDLE 与按需复用工作连接, 交互插队 | `imapclient` |
 | `internal/storage` | SHA-256 内容寻址 blob, 正文文本缓存, 临时文件回收 | `platform` |
 | `internal/store` | 仓储接口与 pgx/sqlc 实现, 事务, 迁移入口 | `platform` |
 | `internal/search` | Bleve 映射, 索引任务, 查询解析, 高亮, 重建 | `store`, `mime`, `storage`, `platform` |

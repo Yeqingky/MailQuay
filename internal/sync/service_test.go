@@ -73,29 +73,6 @@ func TestMailboxSyncIntervalsAndJitter(t *testing.T) {
 	}
 }
 
-func TestIdleCapacityReservesConcurrentWorkerSlots(t *testing.T) {
-	cases := []struct {
-		accountCount    int
-		perAccountLimit int
-		perServerLimit  int
-		syncLimit       int
-		want            bool
-	}{
-		{accountCount: 1, perAccountLimit: 1, perServerLimit: 1, syncLimit: 2, want: true},
-		{accountCount: 1, perAccountLimit: 2, perServerLimit: 1, syncLimit: 2, want: false},
-		{accountCount: 3, perAccountLimit: 1, perServerLimit: 3, syncLimit: 2, want: true},
-		{accountCount: 3, perAccountLimit: 2, perServerLimit: 4, syncLimit: 2, want: false},
-		{accountCount: 3, perAccountLimit: 2, perServerLimit: 5, syncLimit: 2, want: true},
-		{accountCount: 5, perAccountLimit: 2, perServerLimit: 7, syncLimit: 2, want: true},
-	}
-	for _, tc := range cases {
-		if got := idleCapacityFits(tc.accountCount, tc.perAccountLimit, tc.perServerLimit, tc.syncLimit); got != tc.want {
-			t.Errorf("idleCapacityFits(%d, %d, %d, %d) = %v, want %v",
-				tc.accountCount, tc.perAccountLimit, tc.perServerLimit, tc.syncLimit, got, tc.want)
-		}
-	}
-}
-
 func TestMarkIdleUnsupportedShortensInboxPoll(t *testing.T) {
 	svc := &Service{
 		logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),

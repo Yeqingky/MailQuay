@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/mail"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -23,6 +24,7 @@ import (
 	"github.com/Yeqingky/MailQuay/internal/netpace"
 	"github.com/Yeqingky/MailQuay/internal/platform"
 	"github.com/Yeqingky/MailQuay/internal/settings"
+	"github.com/Yeqingky/MailQuay/internal/smtpclient"
 	"github.com/Yeqingky/MailQuay/internal/storage"
 	"github.com/Yeqingky/MailQuay/internal/store"
 	"github.com/Yeqingky/MailQuay/internal/store/sqlcgen"
@@ -94,6 +96,9 @@ type Service struct {
 	pacer    *netpace.Pacer
 	sessions *mailsession.Pool
 	trigger  chan uuid.UUID
+
+	smtpMu       sync.Mutex
+	smtpSessions map[uuid.UUID]*smtpclient.Session
 }
 
 // NewService builds the compose service.
@@ -104,22 +109,50 @@ func NewService(st *store.Store, accounts *account.Service,
 		store: st, accounts: accounts, settings: settingsSvc,
 		messages: messages, blobs: blobs, hub: hub, logger: logger, pacer: pacer,
 		sessions: sessions, trigger: make(chan uuid.UUID, 32),
+		smtpSessions: make(map[uuid.UUID]*smtpclient.Session),
 	}
 }
 
-// dialIMAP reserves a server-wide connection slot and paces attempts before dialing.
+// Close closes every reusable SMTP connection.
+func (s *Service) Close() {
+	s.smtpMu.Lock()
+	sessions := s.smtpSessions
+	s.smtpSessions = make(map[uuid.UUID]*smtpclient.Session)
+	s.smtpMu.Unlock()
+	for _, session := range sessions {
+		session.Close()
+	}
+}
+
+// ForgetAccount closes the account's reusable SMTP connection.
+func (s *Service) ForgetAccount(accountID uuid.UUID) {
+	s.smtpMu.Lock()
+	session := s.smtpSessions[accountID]
+	delete(s.smtpSessions, accountID)
+	s.smtpMu.Unlock()
+	if session != nil {
+		session.Close()
+	}
+}
+
+func (s *Service) smtpSession(accountID uuid.UUID) *smtpclient.Session {
+	s.smtpMu.Lock()
+	defer s.smtpMu.Unlock()
+	session := s.smtpSessions[accountID]
+	if session == nil {
+		session = smtpclient.NewSession()
+		s.smtpSessions[accountID] = session
+	}
+	return session
+}
+
+// dialIMAP paces connection attempts before dialing. The account pool enforces
+// the per-account connection limit.
 func (s *Service) dialIMAP(ctx context.Context, cfg imapclient.Config) (*imapclient.Client, error) {
-	release, err := s.pacer.AcquireConnection(ctx, cfg.Address, s.settings.Current().MaxIMAPConnectionsPerServer)
-	if err != nil {
+	if err := s.pacer.Wait(ctx, cfg.Address); err != nil {
 		return nil, err
 	}
-	client, err := imapclient.Dial(ctx, cfg)
-	if err != nil {
-		release()
-		return nil, err
-	}
-	client.SetCloseHook(release)
-	return client, nil
+	return imapclient.Dial(ctx, cfg)
 }
 
 // imapDialer returns the account session's quota-managed connection dialer.

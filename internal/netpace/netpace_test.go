@@ -70,36 +70,12 @@ func TestHostKeyIgnoresPort(t *testing.T) {
 	}
 }
 
-func TestConnectionLimitIsSharedAcrossPortsAndReleased(t *testing.T) {
-	p := New(0)
-	release, err := p.AcquireConnection(context.Background(), "imap.example.com:993", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
-	defer cancel()
-	if _, err := p.AcquireConnection(ctx, "imap.example.com:143", 1); err != context.DeadlineExceeded {
-		t.Fatalf("second connection error = %v, want deadline exceeded", err)
-	}
-	release()
-	releaseAgain, err := p.AcquireConnection(context.Background(), "imap.example.com:143", 1)
-	if err != nil {
-		t.Fatalf("connection slot was not released: %v", err)
-	}
-	releaseAgain()
-}
-
-func TestSyncLimitIsIndependentAndAdaptsAfterThrottling(t *testing.T) {
+func TestSyncLimitAdaptsAfterThrottling(t *testing.T) {
 	p := New(0)
 	releaseSync, err := p.AcquireSync(context.Background(), "imap.example.com:993", 4)
 	if err != nil {
 		t.Fatal(err)
 	}
-	releaseConn, err := p.AcquireConnection(context.Background(), "imap.example.com:993", 1)
-	if err != nil {
-		t.Fatalf("connection limit shared sync slots: %v", err)
-	}
-	releaseConn()
 	p.ReportRateLimit("imap.example.com:143")
 	releaseSync()
 

@@ -1,13 +1,15 @@
 // Package mailsession keeps bounded, reusable IMAP connections per account.
 //
 // IMAP is stateful: a connection selects one mailbox at a time and commands
-// must not interleave. MailQuay serializes account work on the reusable worker
-// connection and optionally maintains a dedicated IDLE listener.
+// must not interleave. MailQuay reserves one connection for the IDLE listener
+// and opens reusable work connections on demand, up to the per-account hard
+// limit.
 package mailsession
 
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,15 +18,24 @@ import (
 	"github.com/Yeqingky/MailQuay/internal/imapclient"
 )
 
+const (
+	// MaxConnectionsPerAccount is the hard per-account IMAP connection limit.
+	MaxConnectionsPerAccount = 5
+	// maxWorkConnections leaves one slot for the dedicated IDLE listener.
+	maxWorkConnections = MaxConnectionsPerAccount - 1
+	minWorkConnections = 1
+	// connectionLimitCooldown keeps a reduced work limit in place long enough
+	// for provider-side throttling to subside.
+	connectionLimitCooldown = 5 * time.Minute
+)
+
 // DialFunc opens a paced connection. interactive is reserved for callers that
 // need to express urgency to the dialer.
 type DialFunc func(ctx context.Context, interactive bool) (*imapclient.Client, error)
 
-// Pool owns one reusable IMAP worker connection per account and the optional
-// dedicated IDLE connection.
+// Pool owns reusable IMAP connections per account.
 type Pool struct {
-	idleTimeout    time.Duration
-	maxConnections int
+	idleTimeout time.Duration
 
 	mu        sync.Mutex
 	sessions  map[uuid.UUID]*Session
@@ -33,18 +44,17 @@ type Pool struct {
 	closeOnce sync.Once
 }
 
-// NewPool returns a pool with two connections per account and a ten-minute
-// worker-connection idle timeout.
+// NewPool returns a pool with a hard five-connection per-account limit and a
+// ten-minute work-connection idle timeout.
 func NewPool(idleTimeout time.Duration) *Pool {
 	if idleTimeout <= 0 {
 		idleTimeout = 10 * time.Minute
 	}
 	p := &Pool{
-		idleTimeout:    idleTimeout,
-		maxConnections: 2,
-		sessions:       make(map[uuid.UUID]*Session),
-		stop:           make(chan struct{}),
-		done:           make(chan struct{}),
+		idleTimeout: idleTimeout,
+		sessions:    make(map[uuid.UUID]*Session),
+		stop:        make(chan struct{}),
+		done:        make(chan struct{}),
 	}
 	go p.reaper()
 	return p
@@ -53,44 +63,67 @@ func NewPool(idleTimeout time.Duration) *Pool {
 // ErrBusy reports that a session stayed busy for the whole wait budget.
 var ErrBusy = errors.New("mailsession: account connection busy")
 
-// Do runs fn on the account's reusable worker connection. Interactive calls
-// jump the queue; a connection is never opened beyond the configured account
-// limit.
+// Configure changes the worker-connection idle timeout.
+func (p *Pool) Configure(idleTimeout time.Duration) {
+	if p == nil {
+		return
+	}
+	if idleTimeout <= 0 {
+		idleTimeout = 10 * time.Minute
+	}
+	p.mu.Lock()
+	p.idleTimeout = idleTimeout
+	p.mu.Unlock()
+}
+
+// Do runs fn on a reusable work connection. Interactive calls jump the queue.
+// A new connection is opened only while the account is below its work-slot
+// limit; the dedicated IDLE connection always occupies the fifth slot.
 func (p *Pool) Do(ctx context.Context, accountID uuid.UUID, interactive bool, dial DialFunc, fn func(context.Context, *imapclient.Client) error) error {
+	return p.do(ctx, accountID, interactive, 0, false, dial, fn)
+}
+
+// DoMutation is Do with an additional account-wide mutation gate. Sync, remote
+// operations and draft appends stay serialized so they cannot reorder each
+// other, while read-only body fetches may use other work connections.
+func (p *Pool) DoMutation(ctx context.Context, accountID uuid.UUID, interactive bool, dial DialFunc, fn func(context.Context, *imapclient.Client) error) error {
+	return p.do(ctx, accountID, interactive, 0, true, dial, fn)
+}
+
+// TryDo runs fn only if a work slot frees up within wait. Callers use it for
+// low-priority background work that can simply retry on the next tick.
+func (p *Pool) TryDo(ctx context.Context, accountID uuid.UUID, wait time.Duration, dial DialFunc, fn func(context.Context, *imapclient.Client) error) error {
+	return p.do(ctx, accountID, false, wait, false, dial, fn)
+}
+
+// TryDoMutation is TryDo with the account-wide mutation gate.
+func (p *Pool) TryDoMutation(ctx context.Context, accountID uuid.UUID, wait time.Duration, dial DialFunc, fn func(context.Context, *imapclient.Client) error) error {
+	return p.do(ctx, accountID, false, wait, true, dial, fn)
+}
+
+func (p *Pool) do(ctx context.Context, accountID uuid.UUID, interactive bool, wait time.Duration, mutation bool, dial DialFunc, fn func(context.Context, *imapclient.Client) error) error {
 	if p == nil {
 		return transient(ctx, dial, interactive, fn)
 	}
 	s := p.session(accountID)
-	if p.MaxConnections() == 1 {
-		s.stopSharedIdle()
+	if mutation {
+		acquired, err := s.mutationGate.acquire(ctx, interactive, wait)
+		if err != nil {
+			return err
+		}
+		if !acquired {
+			return ErrBusy
+		}
+		defer s.mutationGate.release()
 	}
-	acquired, err := s.gate.acquire(ctx, interactive, 0)
+	acquired, err := s.workGate.acquire(ctx, interactive, wait)
 	if err != nil {
 		return err
 	}
 	if !acquired {
 		return ErrBusy
 	}
-	return s.run(ctx, dial, fn)
-}
-
-// TryDo runs fn only if the session frees up within wait. Callers use it for
-// low-priority background work that can simply retry on the next tick.
-func (p *Pool) TryDo(ctx context.Context, accountID uuid.UUID, wait time.Duration, dial DialFunc, fn func(context.Context, *imapclient.Client) error) error {
-	if p == nil {
-		return transient(ctx, dial, false, fn)
-	}
-	s := p.session(accountID)
-	if p.MaxConnections() == 1 {
-		s.stopSharedIdle()
-	}
-	acquired, err := s.gate.acquire(ctx, false, wait)
-	if err != nil {
-		return err
-	}
-	if !acquired {
-		return ErrBusy
-	}
+	defer s.workGate.release()
 	return s.run(ctx, dial, fn)
 }
 
@@ -103,7 +136,7 @@ func transient(ctx context.Context, dial DialFunc, interactive bool, fn func(con
 	return fn(ctx, c)
 }
 
-// Drop discards the account's connection, for example after account settings
+// Drop discards the account's connections, for example after account settings
 // changed. The next call dials again.
 func (p *Pool) Drop(accountID uuid.UUID) {
 	if p == nil {
@@ -141,7 +174,7 @@ func (p *Pool) session(accountID uuid.UUID) *Session {
 	defer p.mu.Unlock()
 	s := p.sessions[accountID]
 	if s == nil {
-		s = &Session{}
+		s = newSession()
 		p.sessions[accountID] = s
 	}
 	return s
@@ -161,7 +194,8 @@ func (p *Pool) reaper() {
 	}
 }
 
-// reap closes worker connections that have been idle longer than idleTimeout.
+// reap closes free work connections that have been idle longer than
+// idleTimeout and restores a temporarily reduced work-slot limit.
 func (p *Pool) reap(now time.Time) {
 	p.mu.Lock()
 	idleTimeout := p.idleTimeout
@@ -171,95 +205,207 @@ func (p *Pool) reap(now time.Time) {
 	}
 	p.mu.Unlock()
 	for _, s := range sessions {
-		if !s.gate.tryAcquire() {
-			continue
-		}
-		s.mu.Lock()
-		if s.client != nil && now.Sub(s.lastUsed) >= idleTimeout {
-			_ = s.client.Close()
-			s.client = nil
-		}
-		s.mu.Unlock()
-		s.gate.release()
+		s.reap(now, idleTimeout)
 	}
 }
 
-// Session is the per-account reusable connection and its command gates.
+// Session is the per-account connection set and its command gates.
 type Session struct {
-	gate     gate
-	idleGate gate
+	workGate     *gate
+	mutationGate *gate
+	idleGate     *gate
 
 	mu         sync.Mutex
-	client     *imapclient.Client
+	closed     bool
+	work       []*workConn
+	live       map[*imapclient.Client]struct{}
 	idleClient *imapclient.Client
-	idleStop   chan struct{}
-	lastUsed   time.Time
+	workLimit  int
+	limitUntil time.Time
+}
+
+type workConn struct {
+	client   *imapclient.Client
+	lastUsed time.Time
+}
+
+func newSession() *Session {
+	return &Session{
+		workGate:     newGate(maxWorkConnections),
+		mutationGate: newGate(1),
+		idleGate:     newGate(1),
+		live:         make(map[*imapclient.Client]struct{}),
+		workLimit:    maxWorkConnections,
+	}
 }
 
 func (s *Session) run(ctx context.Context, dial DialFunc, fn func(context.Context, *imapclient.Client) error) error {
-	defer s.gate.release()
-	c, err := s.conn(ctx, dial)
+	c, err := s.acquireWorkConn(ctx, dial)
 	if err != nil {
 		return err
 	}
 	err = fn(ctx, c)
-	s.finish(err)
+	s.releaseWorkConn(c, err)
 	return err
 }
 
-func (s *Session) conn(ctx context.Context, dial DialFunc) (*imapclient.Client, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.client != nil && !s.client.Closed() {
-		if err := s.client.Ping(ctx); err == nil {
-			return s.client, nil
+func (s *Session) acquireWorkConn(ctx context.Context, dial DialFunc) (*imapclient.Client, error) {
+	for {
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			return nil, errors.New("mailsession: account session closed")
 		}
+		var ready *workConn
+		if n := len(s.work); n > 0 {
+			ready = s.work[n-1]
+			s.work = s.work[:n-1]
+		}
+		s.mu.Unlock()
+
+		if ready != nil {
+			if !ready.client.Closed() {
+				if err := ready.client.Ping(ctx); err == nil {
+					return ready.client, nil
+				}
+			}
+			s.discard(ready.client)
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		client, err := dial(ctx, false)
+		if err != nil {
+			s.reportDialFailure(err)
+			return nil, err
+		}
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			_ = client.Close()
+			return nil, errors.New("mailsession: account session closed")
+		}
+		s.live[client] = struct{}{}
+		s.mu.Unlock()
+		return client, nil
 	}
-	if s.client != nil {
-		_ = s.client.Close()
-		s.client = nil
-	}
-	c, err := dial(ctx, false)
-	if err != nil {
-		return nil, err
-	}
-	s.client = c
-	return c, nil
 }
 
-// finish records the outcome and discards the connection after an error so the
-// next caller starts from a clean protocol state.
-func (s *Session) finish(cause error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.lastUsed = time.Now()
-	if s.client == nil {
+func (s *Session) releaseWorkConn(client *imapclient.Client, cause error) {
+	if client == nil {
 		return
 	}
-	if cause != nil || s.client.Closed() {
-		_ = s.client.Close()
-		s.client = nil
+	if cause != nil || client.Closed() {
+		s.discard(client)
+		return
 	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		s.discard(client)
+		return
+	}
+	s.work = append(s.work, &workConn{client: client, lastUsed: time.Now()})
+	s.mu.Unlock()
+}
+
+func (s *Session) reportDialFailure(cause error) {
+	if !isConnectionLimit(cause) {
+		return
+	}
+	s.mu.Lock()
+	if s.workLimit <= minWorkConnections {
+		s.limitUntil = time.Now().Add(connectionLimitCooldown)
+		s.mu.Unlock()
+		return
+	}
+	s.workLimit = minWorkConnections
+	s.limitUntil = time.Now().Add(connectionLimitCooldown)
+	s.workGate.setLimit(minWorkConnections)
+	free := s.work
+	s.work = nil
+	s.mu.Unlock()
+	for _, conn := range free {
+		s.discard(conn.client)
+	}
+}
+
+func (s *Session) reap(now time.Time, idleTimeout time.Duration) {
+	s.mu.Lock()
+	if s.workLimit < maxWorkConnections && !now.Before(s.limitUntil) {
+		s.workLimit = maxWorkConnections
+		s.limitUntil = time.Time{}
+		s.workGate.setLimit(maxWorkConnections)
+	}
+	var stale []*imapclient.Client
+	kept := s.work[:0]
+	for _, conn := range s.work {
+		if now.Sub(conn.lastUsed) >= idleTimeout || conn.client.Closed() {
+			stale = append(stale, conn.client)
+			continue
+		}
+		kept = append(kept, conn)
+	}
+	s.work = kept
+	s.mu.Unlock()
+	for _, client := range stale {
+		s.discard(client)
+	}
+}
+
+// discard closes a connection and removes it from the live set.
+func (s *Session) discard(client *imapclient.Client) {
+	if client == nil {
+		return
+	}
+	s.mu.Lock()
+	delete(s.live, client)
+	s.mu.Unlock()
+	_ = client.Close()
 }
 
 func (s *Session) close() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.stopSharedIdleLocked()
-	if s.client != nil {
-		_ = s.client.Close()
-		s.client = nil
+	if s.closed {
+		s.mu.Unlock()
+		return
 	}
-	if s.idleClient != nil {
-		_ = s.idleClient.Close()
-		s.idleClient = nil
+	s.closed = true
+	s.work = nil
+	live := make([]*imapclient.Client, 0, len(s.live))
+	for client := range s.live {
+		live = append(live, client)
+	}
+	s.live = make(map[*imapclient.Client]struct{})
+	s.idleClient = nil
+	s.mu.Unlock()
+	for _, client := range live {
+		_ = client.Close()
 	}
 }
 
-// gate serializes commands with strict priority for interactive waiters.
+func isConnectionLimit(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := strings.ToLower(err.Error())
+	for _, phrase := range []string{
+		"too many connections", "too many simultaneous connections",
+		"connection limit", "maximum number of connections",
+		"max connections", "connection quota",
+	} {
+		if strings.Contains(message, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
+// gate limits concurrent holders while preferring interactive waiters.
 type gate struct {
 	mu      sync.Mutex
-	busy    bool
+	limit   int
+	active  int
 	waiters []*waiter
 }
 
@@ -270,12 +416,19 @@ type waiter struct {
 	canceled bool
 }
 
-// acquire blocks until the gate is held. A positive timeout returns false when
-// the budget expires first.
+func newGate(limit int) *gate {
+	if limit < 1 {
+		limit = 1
+	}
+	return &gate{limit: limit}
+}
+
+// acquire blocks until the gate has a free slot. A positive timeout returns
+// false when the budget expires first.
 func (g *gate) acquire(ctx context.Context, urgent bool, timeout time.Duration) (bool, error) {
 	g.mu.Lock()
-	if !g.busy {
-		g.busy = true
+	if g.active < g.limit {
+		g.active++
 		g.mu.Unlock()
 		return true, nil
 	}
@@ -317,37 +470,49 @@ func (g *gate) acquire(ctx context.Context, urgent bool, timeout time.Duration) 
 func (g *gate) abandon(w *waiter) {
 	g.mu.Lock()
 	if w.granted {
+		g.active--
+		g.dispatchLocked()
 		g.mu.Unlock()
-		g.release()
 		return
 	}
 	w.canceled = true
 	g.mu.Unlock()
 }
 
-func (g *gate) tryAcquire() bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.busy {
-		return false
-	}
-	g.busy = true
-	return true
-}
-
 func (g *gate) release() {
 	g.mu.Lock()
-	for len(g.waiters) > 0 {
+	if g.active > 0 {
+		g.active--
+	}
+	g.dispatchLocked()
+	g.mu.Unlock()
+}
+
+func (g *gate) setLimit(limit int) {
+	if limit < 1 {
+		limit = 1
+	}
+	g.mu.Lock()
+	g.limit = limit
+	g.dispatchLocked()
+	g.mu.Unlock()
+}
+
+func (g *gate) currentLimit() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.limit
+}
+
+func (g *gate) dispatchLocked() {
+	for g.active < g.limit && len(g.waiters) > 0 {
 		w := g.waiters[0]
 		g.waiters = g.waiters[1:]
 		if w.canceled {
 			continue
 		}
 		w.granted = true
+		g.active++
 		close(w.ch)
-		g.mu.Unlock()
-		return
 	}
-	g.busy = false
-	g.mu.Unlock()
 }

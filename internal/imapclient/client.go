@@ -180,11 +180,8 @@ type Client struct {
 	changes chan struct{}
 	caps    imap.CapSet
 
-	closeOnce     sync.Once
-	closeErr      error
-	closeHookMu   sync.Mutex
-	closeHook     func()
-	closeHookOnce sync.Once
+	closeOnce sync.Once
+	closeErr  error
 }
 
 // staticRSACipherSuites use the RSA key exchange. Go stopped offering them by
@@ -393,23 +390,7 @@ func (c *Client) Close() error {
 			c.closeErr = nil
 		}
 	})
-	c.notifyClosed()
 	return c.closeErr
-}
-
-// SetCloseHook registers a callback that runs once when the connection closes.
-func (c *Client) SetCloseHook(hook func()) {
-	if c == nil || hook == nil {
-		return
-	}
-	c.closeHookMu.Lock()
-	if c.closeHook == nil {
-		c.closeHook = hook
-	}
-	c.closeHookMu.Unlock()
-	if c.Closed() {
-		c.notifyClosed()
-	}
 }
 
 // SupportsIdle reports whether the server advertised IDLE.
@@ -1159,15 +1140,6 @@ func (c *Client) signal() {
 
 func (c *Client) disconnect() {
 	_ = c.Close()
-}
-
-func (c *Client) notifyClosed() {
-	c.closeHookMu.Lock()
-	hook := c.closeHook
-	c.closeHookMu.Unlock()
-	if hook != nil {
-		c.closeHookOnce.Do(hook)
-	}
 }
 
 func (c *Client) hasCap(cap imap.Cap) bool {

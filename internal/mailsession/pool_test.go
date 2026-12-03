@@ -35,7 +35,7 @@ func TestPoolReusesConnection(t *testing.T) {
 	}
 }
 
-func TestPoolSerializesCommands(t *testing.T) {
+func TestPoolOpensWorkConnectionsOnDemandAndReuses(t *testing.T) {
 	addr := startServer(t)
 	var dials atomic.Int32
 	p := NewPool(time.Minute)
@@ -43,7 +43,9 @@ func TestPoolSerializesCommands(t *testing.T) {
 	id := uuid.New()
 
 	var active, peak atomic.Int32
-	fn := func(ctx context.Context, c *imapclient.Client) error {
+	started := make(chan struct{}, maxWorkConnections)
+	release := make(chan struct{})
+	fn := func(context.Context, *imapclient.Client) error {
 		now := active.Add(1)
 		for {
 			old := peak.Load()
@@ -51,12 +53,13 @@ func TestPoolSerializesCommands(t *testing.T) {
 				break
 			}
 		}
-		time.Sleep(20 * time.Millisecond)
+		started <- struct{}{}
+		<-release
 		active.Add(-1)
 		return nil
 	}
 	var wg sync.WaitGroup
-	for range 4 {
+	for range maxWorkConnections + 2 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -65,134 +68,50 @@ func TestPoolSerializesCommands(t *testing.T) {
 			}
 		}()
 	}
-	wg.Wait()
-	if peak.Load() != 1 {
-		t.Fatalf("peak concurrent operations = %d, want 1", peak.Load())
-	}
-}
-
-func TestInteractiveJumpsQueue(t *testing.T) {
-	addr := startServer(t)
-	var dials atomic.Int32
-	p := NewPool(time.Minute)
-	defer p.Close()
-	id := uuid.New()
-
-	var mu sync.Mutex
-	var order []string
-	record := func(name string) func(context.Context, *imapclient.Client) error {
-		return func(context.Context, *imapclient.Client) error {
-			mu.Lock()
-			order = append(order, name)
-			mu.Unlock()
-			return nil
+	for range maxWorkConnections {
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("work connection did not start")
 		}
 	}
-	started := make(chan struct{})
-	release := make(chan struct{})
-	go func() {
-		_ = p.Do(context.Background(), id, false, dialer(t, addr, &dials), func(context.Context, *imapclient.Client) error {
-			close(started)
-			<-release
-			mu.Lock()
-			order = append(order, "background-running")
-			mu.Unlock()
-			return nil
-		})
-	}()
-	<-started
-
-	normalDone := make(chan struct{})
-	go func() {
-		defer close(normalDone)
-		_ = p.Do(context.Background(), id, false, dialer(t, addr, &dials), record("normal"))
-	}()
-	time.Sleep(10 * time.Millisecond)
-	urgentDone := make(chan struct{})
-	go func() {
-		defer close(urgentDone)
-		_ = p.Do(context.Background(), id, true, dialer(t, addr, &dials), record("urgent"))
-	}()
-	time.Sleep(10 * time.Millisecond)
-	close(release)
-	<-urgentDone
-	<-normalDone
-
-	mu.Lock()
-	defer mu.Unlock()
-	want := []string{"background-running", "urgent", "normal"}
-	if len(order) != len(want) {
-		t.Fatalf("order = %v, want %v", order, want)
-	}
-	for i := range want {
-		if order[i] != want[i] {
-			t.Fatalf("order = %v, want %v", order, want)
-		}
-	}
-}
-
-func TestInteractiveWaitsWithoutOpeningExtraConnection(t *testing.T) {
-	addr := startServer(t)
-	var dials atomic.Int32
-	p := NewPool(time.Minute)
-	defer p.Close()
-	id := uuid.New()
-
-	started := make(chan struct{})
-	release := make(chan struct{})
-	blockerDone := make(chan struct{})
-	go func() {
-		defer close(blockerDone)
-		_ = p.Do(context.Background(), id, false, dialer(t, addr, &dials), func(context.Context, *imapclient.Client) error {
-			close(started)
-			<-release
-			return nil
-		})
-	}()
-	<-started
-
-	interactiveDone := make(chan error, 1)
-	go func() {
-		interactiveDone <- p.Do(context.Background(), id, true, dialer(t, addr, &dials), listMailboxes)
-	}()
 	select {
-	case err := <-interactiveDone:
-		t.Fatalf("interactive call completed while worker was occupied: %v", err)
-	case <-time.After(40 * time.Millisecond):
+	case <-started:
+		t.Fatal("pool opened more work connections than its limit")
+	case <-time.After(50 * time.Millisecond):
 	}
-	if got := dials.Load(); got != 1 {
-		t.Fatalf("dials while worker was occupied = %d, want 1", got)
+	close(release)
+	wg.Wait()
+	if got := peak.Load(); got != maxWorkConnections {
+		t.Fatalf("peak concurrent work = %d, want %d", got, maxWorkConnections)
+	}
+	if got := dials.Load(); got > maxWorkConnections {
+		t.Fatalf("dials = %d, want at most %d", got, maxWorkConnections)
 	}
 
-	close(release)
-	<-blockerDone
-	if err := <-interactiveDone; err != nil {
+	if err := p.Do(context.Background(), id, false, dialer(t, addr, &dials), listMailboxes); err != nil {
 		t.Fatal(err)
 	}
-	if got := dials.Load(); got != 1 {
-		t.Fatalf("dials = %d, want 1 reusable connection", got)
+	if got := dials.Load(); got > maxWorkConnections {
+		t.Fatalf("reuse dialed again: dials = %d", got)
 	}
 }
 
-func TestSingleConnectionInterruptsIdleForWork(t *testing.T) {
+func TestDedicatedIdleConnectionReservesOneSlot(t *testing.T) {
 	addr := startServer(t)
 	var dials atomic.Int32
 	p := NewPool(time.Minute)
-	p.Configure(1, time.Minute)
 	defer p.Close()
 	id := uuid.New()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
 
+	idleCtx, cancelIdle := context.WithCancel(context.Background())
+	defer cancelIdle()
 	idleDone := make(chan error, 1)
 	go func() {
-		_, interrupted, err := p.RunIdleRound(ctx, id, "INBOX", time.Minute, dialer(t, addr, &dials))
-		if err == nil && !interrupted {
-			err = errors.New("IDLE round returned without interruption")
-		}
+		_, _, err := p.RunIdleRound(idleCtx, id, "INBOX", time.Minute, dialer(t, addr, &dials))
 		idleDone <- err
 	}()
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(2 * time.Second)
 	for dials.Load() == 0 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
@@ -200,14 +119,176 @@ func TestSingleConnectionInterruptsIdleForWork(t *testing.T) {
 		t.Fatal("IDLE connection was not opened")
 	}
 
-	if err := p.Do(ctx, id, true, dialer(t, addr, &dials), listMailboxes); err != nil {
-		t.Fatal(err)
+	started := make(chan struct{}, maxWorkConnections)
+	release := make(chan struct{})
+	var wg sync.WaitGroup
+	for range maxWorkConnections {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := p.Do(context.Background(), id, false, dialer(t, addr, &dials), func(context.Context, *imapclient.Client) error {
+				started <- struct{}{}
+				<-release
+				return nil
+			}); err != nil {
+				t.Error(err)
+			}
+		}()
 	}
-	if err := <-idleDone; err != nil {
-		t.Fatal(err)
+	for range maxWorkConnections {
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("work connection did not start")
+		}
 	}
-	if got := dials.Load(); got != 1 {
-		t.Fatalf("dials = %d, want shared IDLE/work connection", got)
+	if got, want := dials.Load(), int32(MaxConnectionsPerAccount); got != want {
+		t.Fatalf("dials = %d, want %d total connections", got, want)
+	}
+
+	busy := make(chan error, 1)
+	go func() {
+		busy <- p.TryDo(context.Background(), id, 50*time.Millisecond, dialer(t, addr, &dials), listMailboxes)
+	}()
+	select {
+	case err := <-busy:
+		if !errors.Is(err, ErrBusy) {
+			t.Fatalf("sixth connection error = %v, want ErrBusy", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("attempt to exceed the per-account limit did not return")
+	}
+
+	cancelIdle()
+	select {
+	case <-idleDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("IDLE round did not stop")
+	}
+	close(release)
+	wg.Wait()
+}
+
+func TestGatePrefersInteractiveWaiters(t *testing.T) {
+	g := newGate(1)
+	if ok, err := g.acquire(context.Background(), false, 0); err != nil || !ok {
+		t.Fatalf("initial acquire = %v, %v", ok, err)
+	}
+
+	order := make(chan string, 3)
+	order <- "first"
+	normalDone := make(chan struct{})
+	go func() {
+		defer close(normalDone)
+		if ok, err := g.acquire(context.Background(), false, 0); err != nil || !ok {
+			t.Errorf("normal acquire = %v, %v", ok, err)
+			return
+		}
+		order <- "normal"
+		g.release()
+	}()
+	time.Sleep(10 * time.Millisecond)
+	urgentDone := make(chan struct{})
+	go func() {
+		defer close(urgentDone)
+		if ok, err := g.acquire(context.Background(), true, 0); err != nil || !ok {
+			t.Errorf("urgent acquire = %v, %v", ok, err)
+			return
+		}
+		order <- "urgent"
+		g.release()
+	}()
+	time.Sleep(10 * time.Millisecond)
+	g.release()
+	<-normalDone
+	<-urgentDone
+
+	got := []string{<-order, <-order, <-order}
+	want := []string{"first", "urgent", "normal"}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("acquisition order = %v, want %v", got, want)
+		}
+	}
+}
+
+func TestConnectionLimitReducesWorkSlots(t *testing.T) {
+	p := NewPool(time.Minute)
+	defer p.Close()
+	id := uuid.New()
+	limitErr := errors.New("too many simultaneous connections")
+	failDial := func(context.Context, bool) (*imapclient.Client, error) {
+		return nil, limitErr
+	}
+	if err := p.Do(context.Background(), id, false, failDial, listMailboxes); !errors.Is(err, limitErr) {
+		t.Fatalf("dial error = %v, want %v", err, limitErr)
+	}
+	s := p.session(id)
+	if got := s.workGate.currentLimit(); got != minWorkConnections {
+		t.Fatalf("work limit after connection error = %d, want %d", got, minWorkConnections)
+	}
+	s.reap(time.Now().Add(connectionLimitCooldown+time.Second), time.Minute)
+	if got := s.workGate.currentLimit(); got != maxWorkConnections {
+		t.Fatalf("restored work limit = %d, want %d", got, maxWorkConnections)
+	}
+}
+
+func TestMutationGateSerializesRemoteWrites(t *testing.T) {
+	addr := startServer(t)
+	var dials atomic.Int32
+	p := NewPool(time.Minute)
+	defer p.Close()
+	id := uuid.New()
+
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	mutationDone := make(chan struct{})
+	go func() {
+		defer close(mutationDone)
+		if err := p.DoMutation(context.Background(), id, false, dialer(t, addr, &dials), func(context.Context, *imapclient.Client) error {
+			started <- struct{}{}
+			<-release
+			return nil
+		}); err != nil {
+			t.Error(err)
+		}
+	}()
+	<-started
+
+	bodyDone := make(chan error, 1)
+	go func() {
+		bodyDone <- p.Do(context.Background(), id, false, dialer(t, addr, &dials), listMailboxes)
+	}()
+	select {
+	case err := <-bodyDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("read-only work was blocked by a mutation")
+	}
+
+	secondStarted := make(chan struct{}, 1)
+	secondDone := make(chan struct{})
+	go func() {
+		defer close(secondDone)
+		if err := p.DoMutation(context.Background(), id, false, dialer(t, addr, &dials), func(context.Context, *imapclient.Client) error {
+			secondStarted <- struct{}{}
+			return nil
+		}); err != nil {
+			t.Error(err)
+		}
+	}()
+	select {
+	case <-secondStarted:
+		t.Fatal("two remote mutations ran concurrently")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	<-mutationDone
+	<-secondDone
+	if got := dials.Load(); got != 2 {
+		t.Fatalf("dials = %d, want two reusable connections", got)
 	}
 }
 
@@ -231,7 +312,7 @@ func TestPoolRedialsAfterError(t *testing.T) {
 	}
 }
 
-func TestReapClosesIdleSessions(t *testing.T) {
+func TestReapClosesIdleWorkConnections(t *testing.T) {
 	addr := startServer(t)
 	var dials atomic.Int32
 	p := NewPool(3 * time.Minute)
@@ -243,13 +324,21 @@ func TestReapClosesIdleSessions(t *testing.T) {
 	p.mu.Lock()
 	s := p.sessions[id]
 	p.mu.Unlock()
-	if s == nil || s.client == nil {
-		t.Fatal("session has no connection")
+	s.mu.Lock()
+	if len(s.work) == 0 {
+		s.mu.Unlock()
+		t.Fatal("session has no reusable work connection")
 	}
-	conn := s.client
+	conn := s.work[0].client
+	s.mu.Unlock()
 	p.reap(time.Now().Add(4 * time.Minute))
 	if !conn.Closed() {
-		t.Fatal("idle connection was not closed")
+		t.Fatal("idle work connection was not closed")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.work) != 0 {
+		t.Fatalf("reaped session still has %d free connections", len(s.work))
 	}
 }
 
@@ -260,27 +349,34 @@ func TestTryDoReturnsBusy(t *testing.T) {
 	defer p.Close()
 	id := uuid.New()
 
-	started := make(chan struct{})
+	started := make(chan struct{}, maxWorkConnections)
 	release := make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_ = p.Do(context.Background(), id, false, dialer(t, addr, &dials), func(context.Context, *imapclient.Client) error {
-			close(started)
-			<-release
-			return nil
-		})
-	}()
-	<-started
+	var wg sync.WaitGroup
+	for range maxWorkConnections {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := p.Do(context.Background(), id, false, dialer(t, addr, &dials), func(context.Context, *imapclient.Client) error {
+				started <- struct{}{}
+				<-release
+				return nil
+			}); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	for range maxWorkConnections {
+		<-started
+	}
 
 	err := p.TryDo(context.Background(), id, 50*time.Millisecond, dialer(t, addr, &dials), listMailboxes)
 	if !errors.Is(err, ErrBusy) {
 		t.Fatalf("err = %v, want ErrBusy", err)
 	}
 	close(release)
-	<-done
-	if got := dials.Load(); got != 1 {
-		t.Fatalf("dials = %d, want 1", got)
+	wg.Wait()
+	if got := dials.Load(); got != maxWorkConnections {
+		t.Fatalf("dials = %d, want %d", got, maxWorkConnections)
 	}
 }
 

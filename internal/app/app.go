@@ -96,7 +96,7 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		levelVar.Set(platform.ParseLevel(values.LogLevel))
 		index.SetQueryLimit(settings.EffectiveConcurrency(values, settingsSvc.Resources()).SearchConcurrency)
 		if sessions != nil {
-			sessions.Configure(values.MaxIMAPConnectionsPerAccount, time.Duration(values.IMAPWorkIdleTimeoutSeconds)*time.Second)
+			sessions.Configure(time.Duration(values.IMAPWorkIdleTimeoutSeconds) * time.Second)
 		}
 	}
 	snap, err := settingsSvc.Get(ctx)
@@ -118,7 +118,6 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 	}
 	pacer := netpace.New(dialInterval)
 	sessions = mailsession.NewPool(time.Duration(snap.Values.IMAPWorkIdleTimeoutSeconds) * time.Second)
-	sessions.Configure(snap.Values.MaxIMAPConnectionsPerAccount, time.Duration(snap.Values.IMAPWorkIdleTimeoutSeconds)*time.Second)
 	accounts := account.NewService(st, cipher, logger)
 	accounts.SetSettings(settingsSvc)
 	accounts.SetPacer(pacer)
@@ -159,12 +158,14 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 			logger.Warn("apply special folders", "account", accountID, "error", err)
 		}
 		hub.Publish("account.updated", map[string]any{"accountId": accountID.String()})
+		composeSvc.ForgetAccount(accountID)
 		syncSvc.AccountUpdated(accountID)
 		hub.Publish("mailbox.updated", map[string]any{"accountId": accountID.String()})
 	}
 	accounts.OnScope = func(ctx context.Context, accountID uuid.UUID) { syncSvc.ReconcileScope(ctx, accountID) }
 	accounts.OnDeleted = func(ctx context.Context, accountID uuid.UUID) {
 		syncSvc.ForgetAccount(accountID)
+		composeSvc.ForgetAccount(accountID)
 		go purgeAccount(ctx, st, index, hub, settingsSvc, accountID, logger)
 	}
 	messages.AttachmentLimit = settingsSvc.MaxAttachmentBytes
@@ -298,6 +299,7 @@ func (a *App) cleanupLoop(ctx context.Context) {
 func (a *App) Close() {
 	a.closeOnce.Do(func() {
 		a.sync.Stop()
+		a.compose.Close()
 		a.sessions.Close()
 		if a.index != nil {
 			_ = a.index.Close()

@@ -1885,9 +1885,7 @@ components:
         autoSync: { type: boolean }
         realTimeReceive: { type: boolean }
         startupSync: { type: boolean }
-        maxImapConnectionsPerAccount: { type: integer }
         imapWorkIdleTimeoutSeconds: { type: integer }
-        maxImapConnectionsPerServer: { type: integer }
         maxConcurrentSyncsPerServer: { type: integer }
         autoReconnect: { type: boolean }
         pop3IntervalSeconds: { type: integer }
@@ -1898,7 +1896,7 @@ components:
         googleSecretSet: { type: boolean }
         microsoftSecretSet: { type: boolean }
         logLevel: { type: string, enum: [debug, info, warn, error] }
-      required: [defaultInitialSyncRange, defaultDownloadScope, preserveMarkedOnAccountDelete, sentSyncMode, draftSyncMode, draftPullIntervalSeconds, draftPushDelaySeconds, composeWindowMode, sendRetryLimit, networkAvatars, gravatarAvatars, bimiAvatars, googleFaviconAvatars, timezone, language, removeReadImmediately, prependNewMessages, envelopeBatchSize, searchConcurrency, indexBatchSize, autoLocalConcurrency, concurrency, resources, sessionTtlHours, syncIntervalSeconds, noIdleSyncIntervalSeconds, otherMailboxSyncIntervalSeconds, autoSync, realTimeReceive, startupSync, maxImapConnectionsPerAccount, imapWorkIdleTimeoutSeconds, maxImapConnectionsPerServer, maxConcurrentSyncsPerServer, autoReconnect, pop3IntervalSeconds, bodyPrefetchMaxBytes, maxAttachmentBytes, googleClientId, microsoftClientId, googleSecretSet, microsoftSecretSet]
+      required: [defaultInitialSyncRange, defaultDownloadScope, preserveMarkedOnAccountDelete, sentSyncMode, draftSyncMode, draftPullIntervalSeconds, draftPushDelaySeconds, composeWindowMode, sendRetryLimit, networkAvatars, gravatarAvatars, bimiAvatars, googleFaviconAvatars, timezone, language, removeReadImmediately, prependNewMessages, envelopeBatchSize, searchConcurrency, indexBatchSize, autoLocalConcurrency, concurrency, resources, sessionTtlHours, syncIntervalSeconds, noIdleSyncIntervalSeconds, otherMailboxSyncIntervalSeconds, autoSync, realTimeReceive, startupSync, imapWorkIdleTimeoutSeconds, maxConcurrentSyncsPerServer, autoReconnect, pop3IntervalSeconds, bodyPrefetchMaxBytes, maxAttachmentBytes, googleClientId, microsoftClientId, googleSecretSet, microsoftSecretSet]
     SettingsUpdate:
       type: object
       properties:
@@ -1933,9 +1931,7 @@ components:
         autoSync: { type: boolean }
         realTimeReceive: { type: boolean }
         startupSync: { type: boolean }
-        maxImapConnectionsPerAccount: { type: integer, minimum: 1, maximum: 3 }
         imapWorkIdleTimeoutSeconds: { type: integer, minimum: 60, maximum: 3600 }
-        maxImapConnectionsPerServer: { type: integer, minimum: 1, maximum: 64 }
         maxConcurrentSyncsPerServer: { type: integer, minimum: 1, maximum: 32 }
         autoReconnect: { type: boolean }
         bodyPrefetchMaxBytes: { type: integer, minimum: 0, maximum: 1073741824 }

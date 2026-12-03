@@ -365,27 +365,16 @@ func (s *Service) Test(ctx context.Context, id uuid.UUID) (TestResult, error) {
 	timeout := 15 * time.Second
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	limit := 8
-	if s.settings != nil {
-		limit = s.settings.Current().MaxIMAPConnectionsPerServer
-	}
 	if acct.ReceiveProtocol == "imap" && acct.ImapAddr != nil {
 		cfg := imapclient.Config{
 			Address: *acct.ImapAddr, Security: acct.ImapSecurity, Username: acct.Username,
 			Password: creds.Password, AccessToken: creds.AccessToken, Timeout: timeout,
 		}
 		dial := func(dialCtx context.Context, _ bool) (*imapclient.Client, error) {
-			release, err := s.pacer.AcquireConnection(dialCtx, cfg.Address, limit)
-			if err != nil {
+			if err := s.pacer.Wait(dialCtx, cfg.Address); err != nil {
 				return nil, err
 			}
-			client, err := imapclient.Dial(dialCtx, cfg)
-			if err != nil {
-				release()
-				return nil, err
-			}
-			client.SetCloseHook(release)
-			return client, nil
+			return imapclient.Dial(dialCtx, cfg)
 		}
 		err := s.sessions.Do(ctx, acct.ID, true, dial, func(ctx context.Context, client *imapclient.Client) error {
 			_, err := client.List(ctx)
@@ -397,8 +386,7 @@ func (s *Service) Test(ctx context.Context, id uuid.UUID) (TestResult, error) {
 			result.ReceiveOK = true
 		}
 	} else if acct.Pop3Addr != nil {
-		release, err := s.pacer.AcquireConnection(ctx, *acct.Pop3Addr, limit)
-		if err != nil {
+		if err := s.pacer.Wait(ctx, *acct.Pop3Addr); err != nil {
 			result.Errors = append(result.Errors, "POP3: "+err.Error())
 		} else {
 			c, err := pop3client.Dial(ctx, pop3client.Config{
@@ -406,7 +394,6 @@ func (s *Service) Test(ctx context.Context, id uuid.UUID) (TestResult, error) {
 				Password: creds.Password, Timeout: timeout,
 			})
 			if err != nil {
-				release()
 				result.Errors = append(result.Errors, "POP3: "+err.Error())
 			} else {
 				if _, _, err := c.Stat(ctx); err != nil {
@@ -416,7 +403,6 @@ func (s *Service) Test(ctx context.Context, id uuid.UUID) (TestResult, error) {
 				}
 				_ = c.Quit(ctx)
 				_ = c.Close()
-				release()
 			}
 		}
 	}

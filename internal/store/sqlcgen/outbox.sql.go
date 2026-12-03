@@ -24,11 +24,25 @@ func (q *Queries) CancelOutbox(ctx context.Context, id uuid.UUID) error {
 const claimDueOutbox = `-- name: ClaimDueOutbox :many
 UPDATE outbox SET status = 'sending', lease_until = $1, attempts = attempts + 1, updated_at = now()
 WHERE id IN (
-    SELECT id FROM outbox
-    WHERE (status = 'pending' OR (status = 'scheduled' AND scheduled_at <= now()) OR
-           (status = 'sending' AND lease_until < now()))
-      AND next_attempt_at <= now()
-    ORDER BY COALESCE(scheduled_at, next_attempt_at)
+    SELECT o.id FROM outbox o
+    WHERE (o.status = 'pending' OR (o.status = 'scheduled' AND o.scheduled_at <= now()) OR
+           (o.status = 'sending' AND o.lease_until < now()))
+      AND o.next_attempt_at <= now()
+      AND NOT EXISTS (
+          SELECT 1 FROM outbox active
+          WHERE active.account_id = o.account_id
+            AND active.status = 'sending' AND active.lease_until >= now()
+      )
+      AND o.id = (
+          SELECT first.id FROM outbox first
+          WHERE first.account_id = o.account_id
+            AND (first.status = 'pending' OR (first.status = 'scheduled' AND first.scheduled_at <= now()) OR
+                 (first.status = 'sending' AND first.lease_until < now()))
+            AND first.next_attempt_at <= now()
+          ORDER BY COALESCE(first.scheduled_at, first.next_attempt_at), first.created_at
+          LIMIT 1
+      )
+    ORDER BY COALESCE(o.scheduled_at, o.next_attempt_at)
     FOR UPDATE SKIP LOCKED
     LIMIT $2
 )
@@ -40,6 +54,8 @@ type ClaimDueOutboxParams struct {
 	Limit      int32      `json:"limit"`
 }
 
+// ClaimDueOutbox claims at most one due message per account so each account
+// keeps a single in-flight SMTP send and does not hold leases while queued.
 func (q *Queries) ClaimDueOutbox(ctx context.Context, arg ClaimDueOutboxParams) ([]Outbox, error) {
 	rows, err := q.db.Query(ctx, claimDueOutbox, arg.LeaseUntil, arg.Limit)
 	if err != nil {

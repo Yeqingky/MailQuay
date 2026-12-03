@@ -56,9 +56,7 @@ type Values struct {
 	AutoSync                        bool   `json:"autoSync"`
 	RealTimeReceive                 bool   `json:"realTimeReceive"`
 	StartupSync                     bool   `json:"startupSync"`
-	MaxIMAPConnectionsPerAccount    int    `json:"maxImapConnectionsPerAccount"`
 	IMAPWorkIdleTimeoutSeconds      int    `json:"imapWorkIdleTimeoutSeconds"`
-	MaxIMAPConnectionsPerServer     int    `json:"maxImapConnectionsPerServer"`
 	MaxConcurrentSyncsPerServer     int    `json:"maxConcurrentSyncsPerServer"`
 	AutoReconnect                   bool   `json:"autoReconnect"`
 	BodyPrefetchMaxBytes            int64  `json:"bodyPrefetchMaxBytes"`
@@ -139,9 +137,7 @@ func Defaults() Values {
 		AutoSync:                        true,
 		RealTimeReceive:                 true,
 		StartupSync:                     true,
-		MaxIMAPConnectionsPerAccount:    2,
 		IMAPWorkIdleTimeoutSeconds:      600,
-		MaxIMAPConnectionsPerServer:     8,
 		MaxConcurrentSyncsPerServer:     2,
 		AutoReconnect:                   true,
 		BodyPrefetchMaxBytes:            2 << 20,
@@ -533,12 +529,8 @@ func decodeInto(key string, raw json.RawMessage, v *Values) error {
 		return json.Unmarshal(raw, &v.RealTimeReceive)
 	case "startup_sync":
 		return json.Unmarshal(raw, &v.StartupSync)
-	case "max_imap_connections_per_account":
-		return json.Unmarshal(raw, &v.MaxIMAPConnectionsPerAccount)
 	case "imap_work_idle_timeout_seconds":
 		return json.Unmarshal(raw, &v.IMAPWorkIdleTimeoutSeconds)
-	case "max_imap_connections_per_server":
-		return json.Unmarshal(raw, &v.MaxIMAPConnectionsPerServer)
 	case "max_concurrent_syncs_per_server":
 		return json.Unmarshal(raw, &v.MaxConcurrentSyncsPerServer)
 	case "auto_reconnect":
@@ -621,12 +613,8 @@ func setField(key string, raw json.RawMessage, v *Values) error {
 		return json.Unmarshal(raw, &v.RealTimeReceive)
 	case "startup_sync":
 		return json.Unmarshal(raw, &v.StartupSync)
-	case "max_imap_connections_per_account":
-		return json.Unmarshal(raw, &v.MaxIMAPConnectionsPerAccount)
 	case "imap_work_idle_timeout_seconds":
 		return json.Unmarshal(raw, &v.IMAPWorkIdleTimeoutSeconds)
-	case "max_imap_connections_per_server":
-		return json.Unmarshal(raw, &v.MaxIMAPConnectionsPerServer)
 	case "max_concurrent_syncs_per_server":
 		return json.Unmarshal(raw, &v.MaxConcurrentSyncsPerServer)
 	case "auto_reconnect":
@@ -709,12 +697,8 @@ func fieldValue(key string, v Values) (any, error) {
 		return v.RealTimeReceive, nil
 	case "startup_sync":
 		return v.StartupSync, nil
-	case "max_imap_connections_per_account":
-		return v.MaxIMAPConnectionsPerAccount, nil
 	case "imap_work_idle_timeout_seconds":
 		return v.IMAPWorkIdleTimeoutSeconds, nil
-	case "max_imap_connections_per_server":
-		return v.MaxIMAPConnectionsPerServer, nil
 	case "max_concurrent_syncs_per_server":
 		return v.MaxConcurrentSyncsPerServer, nil
 	case "auto_reconnect":
@@ -805,14 +789,8 @@ func validate(v Values) error {
 	if v.OtherMailboxSyncIntervalSeconds < 30 || v.OtherMailboxSyncIntervalSeconds > 86400 {
 		return errors.New("otherMailboxSyncIntervalSeconds must be 30-86400")
 	}
-	if v.MaxIMAPConnectionsPerAccount < 1 || v.MaxIMAPConnectionsPerAccount > 3 {
-		return errors.New("maxImapConnectionsPerAccount must be 1-3")
-	}
 	if v.IMAPWorkIdleTimeoutSeconds < 60 || v.IMAPWorkIdleTimeoutSeconds > 3600 {
 		return errors.New("imapWorkIdleTimeoutSeconds must be 60-3600")
-	}
-	if v.MaxIMAPConnectionsPerServer < 1 || v.MaxIMAPConnectionsPerServer > 64 {
-		return errors.New("maxImapConnectionsPerServer must be 1-64")
 	}
 	if v.MaxConcurrentSyncsPerServer < 1 || v.MaxConcurrentSyncsPerServer > 32 {
 		return errors.New("maxConcurrentSyncsPerServer must be 1-32")

@@ -35,13 +35,17 @@ import (
 )
 
 type sinkBackend struct {
-	mu   sync.Mutex
-	raw  [][]byte
-	from []string
-	to   [][]string
+	mu          sync.Mutex
+	connections int
+	raw         [][]byte
+	from        []string
+	to          [][]string
 }
 
 func (b *sinkBackend) NewSession(c *smtp.Conn) (smtp.Session, error) {
+	b.mu.Lock()
+	b.connections++
+	b.mu.Unlock()
 	return &sinkSession{backend: b}, nil
 }
 
@@ -184,9 +188,27 @@ func TestOutboxSendsSMTPAndMarksDraft(t *testing.T) {
 	if sentDraft.Status != "sent" {
 		t.Fatalf("draft status = %q", sentDraft.Status)
 	}
+	second, err := composer.Create(ctx, compose.DraftInput{
+		AccountID: acct.ID, To: []string{"bob@example.com"},
+		Subject: "Second subject", BodyText: "second body",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondOut, err := composer.Send(ctx, compose.SendInput{DraftID: second.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := composer.SendNow(ctx, secondOut.ID); err != nil {
+		t.Fatal(err)
+	}
+
 	sink.mu.Lock()
 	defer sink.mu.Unlock()
-	if len(sink.raw) != 1 {
+	if sink.connections != 1 {
+		t.Fatalf("SMTP connections = %d, want 1 reused connection", sink.connections)
+	}
+	if len(sink.raw) != 2 {
 		t.Fatalf("captured %d messages", len(sink.raw))
 	}
 	raw := string(sink.raw[0])

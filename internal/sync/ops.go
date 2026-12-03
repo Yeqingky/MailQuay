@@ -20,6 +20,9 @@ import (
 // session before it retries on the next tick.
 const opsWait = 2 * time.Second
 
+// idleRoundTimeout keeps IDLE well inside RFC 2177's 29-minute advisory.
+const idleRoundTimeout = 25 * time.Minute
+
 func (s *Service) opsWorker(ctx context.Context) {
 	defer s.wg.Done()
 	ticker := time.NewTicker(20 * time.Second)
@@ -62,7 +65,7 @@ func (s *Service) processAccountOps(ctx context.Context, acct sqlcgen.Account) e
 	if err != nil {
 		return err
 	}
-	return s.sessions.TryDo(ctx, acct.ID, opsWait, s.imapDialer(acct, creds), func(ctx context.Context, client *imapclient.Client) error {
+	return s.sessions.TryDoMutation(ctx, acct.ID, opsWait, s.imapDialer(acct, creds), func(ctx context.Context, client *imapclient.Client) error {
 		return s.applyAccountOps(ctx, client, acct, ops)
 	})
 }
@@ -252,7 +255,7 @@ func (s *Service) idleLoop(ctx context.Context, accountID uuid.UUID) {
 			return
 		}
 
-		changed, _, err := s.sessions.RunIdleRound(ctx, acct.ID, inbox.Path, 25*time.Minute, dial)
+		changed, _, err := s.sessions.RunIdleRound(ctx, acct.ID, inbox.Path, idleRoundTimeout, dial)
 		if errors.Is(err, mailsession.ErrIdleUnsupported) {
 			s.markIdleUnsupported(inbox, values)
 			return

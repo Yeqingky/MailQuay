@@ -229,7 +229,7 @@ MAILQUAY_TEST_DATABASE_URL='postgres://mailquay:mailquay@127.0.0.1:5432/mailquay
 - 下载范围覆盖 `headers`, `full_no_attachments`, `full_with_attachments`, 断言仅头模式不缓存正文, 无附件模式按需拉附件, 完整模式缓存附件.
 - 全部视图测试覆盖排除已发送, 草稿和已删除, 并按账号加 Message-ID 去重.
 - POP3 使用 GreenMail 或 Dovecot 测试实例, 覆盖 UIDL 增量, TOP 缺失, RETR, DELE 与 QUIT 提交, 以及轮询去重.
-- SMTP 使用 Mailpit 或本地 sink 捕获邮件, 断言 MIME 结构, 附件和重试.
+- SMTP 使用 Mailpit 或本地 sink 捕获邮件, 断言 MIME 结构, 附件, 重试, 每账号连接复用, 事务失败后的 `RSET`, 以及同账号串行/跨账号并行的发送队列.
 - 登录测试覆盖用户名和密码, 不涉及邮箱绑定或邮件验证码, 以及后续 OAuth2 登录的预留边界.
 - 传输安全测试覆盖可信代理的 `X-Forwarded-Proto`, 伪造头被忽略, 默认 loopback/私网豁免, 额外 `MAILQUAY_INSECURE_ALLOW` 域名/CIDR, 以及红色提醒条不渲染/渲染.
 - 迁移测试覆盖空库, 历史数据和回滚.
@@ -250,7 +250,9 @@ MAILQUAY_TEST_DATABASE_URL='postgres://mailquay:mailquay@127.0.0.1:5432/mailquay
 - 删除测试覆盖邮件移动到 Trash, 没有 Trash 时回退 Junk, 两者都没有时拒绝删除, 已在 Trash 时永久删除并排队 IMAP 操作, 以及失败进入任务中心.
 - 资源检测测试覆盖 cgroup v2 `cpu.max` / `memory.max`, cgroup v1 quota / limit, cpuset, 无限制回退和无效值.
 - 并发设置测试覆盖同步/拉取并发来自设置, 搜索/索引按 CPU 推荐, 以及 Bleve 写入始终保持单 writer.
-- 出站限速测试覆盖同主机建连间隔, 不同主机互不阻塞, 上下文取消, 以及交互请求插队和临时连接回退.
+- 出站限速测试覆盖同主机建连间隔, 不同主机互不阻塞, 上下文取消, 以及同步并发和限流退避.
+- IMAP 连接池测试覆盖每账号 5 条硬上限, 常驻 IDLE 单独占一条, 工作连接按需新建和复用, 交互插队, 连接数错误后的工作上限降级, 以及空闲工作连接回收.
+- outbox 领取测试覆盖同一账号只领取一条, 不同账号可同时领取, 以及租约内不会重复领取.
 - 同步任务测试覆盖单个文件夹失败后任务标记为失败, 不残留 running, 以及重试复用同一条 failed 记录.
 - 运行日志测试覆盖结构化记录捕获, 缓冲区保留上限和清空, `GET /logs` 和 `DELETE /logs` 的响应, 以及日志流的增量批次, `Last-Event-ID` 续传, 清空后的 `reset` 事件.
 

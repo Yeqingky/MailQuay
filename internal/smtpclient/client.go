@@ -57,27 +57,12 @@ type Config struct {
 // library. Once the server has accepted the message, errors from the final
 // QUIT are not reported, because retrying would duplicate the message.
 func Send(ctx context.Context, cfg Config, from string, recipients []string, raw []byte) error {
-	if err := validateConfig(cfg); err != nil {
+	timeout, err := validateSend(cfg, from, recipients)
+	if err != nil {
 		return err
-	}
-	if err := validateAddressValue("from", from); err != nil {
-		return err
-	}
-	if len(recipients) == 0 {
-		return errors.New("smtpclient: at least one recipient is required")
-	}
-	for _, rcpt := range recipients {
-		if err := validateAddressValue("recipient", rcpt); err != nil {
-			return err
-		}
 	}
 	if ctx == nil {
 		ctx = context.Background()
-	}
-
-	timeout := cfg.Timeout
-	if timeout <= 0 {
-		timeout = defaultTimeout
 	}
 
 	dialCtx, cancel := context.WithTimeout(ctx, timeout)
@@ -89,13 +74,46 @@ func Send(ctx context.Context, cfg Config, from string, recipients []string, raw
 	}
 	defer c.Close()
 
+	if err := sendOnClient(ctx, c, rawConn, timeout, from, recipients, raw); err != nil {
+		_ = c.Reset()
+		return err
+	}
+
+	// The message is accepted at this point; a failing QUIT must not turn
+	// into a retry.
+	_ = c.Quit()
+	return nil
+}
+
+func validateSend(cfg Config, from string, recipients []string) (time.Duration, error) {
+	if err := validateConfig(cfg); err != nil {
+		return 0, err
+	}
+	if err := validateAddressValue("from", from); err != nil {
+		return 0, err
+	}
+	if len(recipients) == 0 {
+		return 0, errors.New("smtpclient: at least one recipient is required")
+	}
+	for _, rcpt := range recipients {
+		if err := validateAddressValue("recipient", rcpt); err != nil {
+			return 0, err
+		}
+	}
+	timeout := cfg.Timeout
+	if timeout <= 0 {
+		timeout = defaultTimeout
+	}
+	return timeout, nil
+}
+
+func sendOnClient(ctx context.Context, c *smtp.Client, rawConn net.Conn, timeout time.Duration, from string, recipients []string, raw []byte) error {
 	body := normalizeCRLF(raw)
 	mailOpts := &smtp.MailOptions{Size: int64(len(body))}
 	if needsUTF8(from, recipients) {
 		mailOpts.UTF8 = true
 	}
-
-	err = do(ctx, rawConn, timeout, func() error {
+	return do(ctx, rawConn, timeout, func() error {
 		if err := c.Mail(from, mailOpts); err != nil {
 			return fmt.Errorf("mail from %s: %w", from, err)
 		}
@@ -117,15 +135,6 @@ func Send(ctx context.Context, cfg Config, from string, recipients []string, raw
 		}
 		return nil
 	})
-	if err != nil {
-		_ = c.Reset()
-		return err
-	}
-
-	// The message is accepted at this point; a failing QUIT must not turn
-	// into a retry.
-	_ = c.Quit()
-	return nil
 }
 
 // Test connects, authenticates and disconnects without sending a message.

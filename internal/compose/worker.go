@@ -20,7 +20,10 @@ import (
 	"github.com/Yeqingky/MailQuay/internal/store/sqlcgen"
 )
 
-const outboxLease = 5 * time.Minute
+const (
+	outboxLease         = 5 * time.Minute
+	outboxDispatchLimit = 4
+)
 
 // Run starts the outbox dispatcher.
 func (s *Service) Run(ctx context.Context) {
@@ -28,17 +31,30 @@ func (s *Service) Run(ctx context.Context) {
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
 	var wg sync.WaitGroup
-	sem := make(chan struct{}, 4)
+	sem := make(chan struct{}, outboxDispatchLimit)
 	for {
 		select {
 		case <-ctx.Done():
 			wg.Wait()
 			return
 		case <-ticker.C:
+			s.reapSMTPSessions(time.Now())
 			s.dispatch(ctx, sem, &wg)
 		case <-s.trigger:
 			s.dispatch(ctx, sem, &wg)
 		}
+	}
+}
+
+func (s *Service) reapSMTPSessions(now time.Time) {
+	s.smtpMu.Lock()
+	sessions := make([]*smtpclient.Session, 0, len(s.smtpSessions))
+	for _, session := range s.smtpSessions {
+		sessions = append(sessions, session)
+	}
+	s.smtpMu.Unlock()
+	for _, session := range sessions {
+		session.CloseIfIdle(now)
 	}
 }
 
@@ -51,7 +67,7 @@ func (s *Service) triggerWorker(id uuid.UUID) {
 
 func (s *Service) dispatch(ctx context.Context, sem chan struct{}, wg *sync.WaitGroup) {
 	lease := time.Now().UTC().Add(outboxLease)
-	rows, err := s.store.ClaimDueOutbox(ctx, sqlcgen.ClaimDueOutboxParams{LeaseUntil: &lease, Limit: 5})
+	rows, err := s.store.ClaimDueOutbox(ctx, sqlcgen.ClaimDueOutboxParams{LeaseUntil: &lease, Limit: outboxDispatchLimit})
 	if err != nil {
 		s.logger.Warn("claim outbox", "error", err)
 		return
@@ -74,6 +90,9 @@ func (s *Service) dispatch(ctx context.Context, sem chan struct{}, wg *sync.Wait
 }
 
 func (s *Service) sendOne(ctx context.Context, outbox sqlcgen.Outbox) {
+	// Wake the dispatcher after this account's send finishes so the next
+	// queued message does not wait for the next tick.
+	defer s.triggerWorker(outbox.ID)
 	draft, err := s.store.GetDraft(ctx, outbox.DraftID)
 	if err != nil {
 		s.failPermanent(ctx, outbox, err)
@@ -111,7 +130,7 @@ func (s *Service) sendOne(ctx context.Context, outbox sqlcgen.Outbox) {
 		s.failPermanent(ctx, outbox, errors.New("no valid recipients"))
 		return
 	}
-	err = smtpclient.Send(ctx, smtpclient.Config{
+	err = s.smtpSession(acct.ID).Send(ctx, smtpclient.Config{
 		Address: *acct.SmtpAddr, Security: acct.SmtpSecurity, Username: creds.SMTPUsername,
 		Password: creds.SMTPPassword, AccessToken: creds.AccessToken,
 		HELOHostname: acct.SmtpHeloHostname, Timeout: 60 * time.Second,
@@ -273,7 +292,7 @@ func (s *Service) appendToSent(ctx context.Context, acct sqlcgen.Account, draft 
 	if err != nil {
 		return fmt.Errorf("sent mailbox not found: %w", err)
 	}
-	return s.sessions.Do(ctx, acct.ID, false, s.imapDialer(acct, creds), func(ctx context.Context, client *imapclient.Client) error {
+	return s.sessions.DoMutation(ctx, acct.ID, false, s.imapDialer(acct, creds), func(ctx context.Context, client *imapclient.Client) error {
 		if _, err := client.Append(ctx, sent.Path, []string{"\\Seen"}, time.Now().UTC(), raw); err != nil {
 			return err
 		}

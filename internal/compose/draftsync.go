@@ -68,7 +68,7 @@ func (s *Service) pushDraft(ctx context.Context, draft sqlcgen.Draft) error {
 		return err
 	}
 	var uid uint32
-	err = s.sessions.Do(ctx, acct.ID, false, s.imapDialer(acct, creds), func(ctx context.Context, client *imapclient.Client) error {
+	err = s.sessions.DoMutation(ctx, acct.ID, false, s.imapDialer(acct, creds), func(ctx context.Context, client *imapclient.Client) error {
 		appended, err := client.Append(ctx, draftsBox.Path, []string{"\\Draft"}, time.Now().UTC(), raw)
 		if err != nil {
 			return fmt.Errorf("append draft: %w", err)

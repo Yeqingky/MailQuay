@@ -8,7 +8,6 @@ import (
 )
 
 type hostState struct {
-	activeConnections int
 	syncLimit         int
 	activeSyncs       int
 	adaptiveSyncLimit int
@@ -31,47 +30,9 @@ func notifyHost(state *hostState) {
 	state.changed = make(chan struct{})
 }
 
-// AcquireConnection reserves one active connection slot for addr. The returned
-// release function must be called when the client connection closes.
-func (p *Pacer) AcquireConnection(ctx context.Context, addr string, limit int) (func(), error) {
-	if p == nil {
-		return func() {}, nil
-	}
-	if limit < 1 {
-		limit = 1
-	}
-	host := hostKey(addr)
-	for {
-		p.mu.Lock()
-		state := p.hostStateLocked(host)
-		if state.activeConnections < limit {
-			state.activeConnections++
-			p.mu.Unlock()
-			release := onceRelease(func() {
-				p.mu.Lock()
-				state.activeConnections--
-				notifyHost(state)
-				p.mu.Unlock()
-			})
-			if err := p.Wait(ctx, addr); err != nil {
-				release()
-				return nil, err
-			}
-			return release, nil
-		}
-		changed := state.changed
-		p.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-changed:
-		}
-	}
-}
-
-// AcquireSync reserves a server-wide synchronization slot independently from
-// connection slots. A throttled server temporarily receives fewer concurrent
-// syncs until successful work gradually restores the configured limit.
+// AcquireSync reserves a server-wide synchronization slot. A throttled server
+// temporarily receives fewer concurrent syncs until successful work gradually
+// restores the configured limit.
 func (p *Pacer) AcquireSync(ctx context.Context, addr string, limit int) (func(), error) {
 	if p == nil {
 		return func() {}, nil

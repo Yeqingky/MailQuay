@@ -80,8 +80,8 @@ func TestIMAPSyncSettingsDefaultsAndBounds(t *testing.T) {
 	if values.SyncIntervalSeconds != 600 || values.NoIdleSyncIntervalSeconds != 180 ||
 		values.OtherMailboxSyncIntervalSeconds != 900 ||
 		!values.AutoSync || !values.RealTimeReceive || !values.StartupSync ||
-		values.MaxIMAPConnectionsPerAccount != 2 || values.IMAPWorkIdleTimeoutSeconds != 600 ||
-		values.MaxIMAPConnectionsPerServer != 8 || values.MaxConcurrentSyncsPerServer != 2 ||
+		values.IMAPWorkIdleTimeoutSeconds != 600 ||
+		values.MaxConcurrentSyncsPerServer != 2 ||
 		!values.AutoReconnect {
 		t.Fatalf("unexpected IMAP sync defaults: %+v", values)
 	}
@@ -97,12 +97,8 @@ func TestIMAPSyncSettingsDefaultsAndBounds(t *testing.T) {
 		{"no-idle interval below minimum", func(v *Values) { v.NoIdleSyncIntervalSeconds = 29 }},
 		{"no-idle interval above maximum", func(v *Values) { v.NoIdleSyncIntervalSeconds = 86401 }},
 		{"other folder interval above maximum", func(v *Values) { v.OtherMailboxSyncIntervalSeconds = 86401 }},
-		{"account connections below minimum", func(v *Values) { v.MaxIMAPConnectionsPerAccount = 0 }},
-		{"account connections above maximum", func(v *Values) { v.MaxIMAPConnectionsPerAccount = 4 }},
 		{"worker timeout below minimum", func(v *Values) { v.IMAPWorkIdleTimeoutSeconds = 59 }},
 		{"worker timeout above maximum", func(v *Values) { v.IMAPWorkIdleTimeoutSeconds = 3601 }},
-		{"server connections below minimum", func(v *Values) { v.MaxIMAPConnectionsPerServer = 0 }},
-		{"server connections above maximum", func(v *Values) { v.MaxIMAPConnectionsPerServer = 65 }},
 		{"server syncs below minimum", func(v *Values) { v.MaxConcurrentSyncsPerServer = 0 }},
 		{"server syncs above maximum", func(v *Values) { v.MaxConcurrentSyncsPerServer = 33 }},
 	}

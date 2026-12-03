@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
-	"net"
 	"strings"
 	"sync"
 	"time"
@@ -278,12 +277,6 @@ func (s *Service) triggerDue(ctx context.Context, startup bool) {
 		return
 	}
 	values := s.settings.Current()
-	idleAccountsByHost := make(map[string]int)
-	for _, acct := range accounts {
-		if acct.SyncEnabled && acct.ReceiveProtocol == "imap" {
-			idleAccountsByHost[accountSyncHost(acct)]++
-		}
-	}
 	now := time.Now()
 	for _, acct := range accounts {
 		if !acct.SyncEnabled {
@@ -295,12 +288,7 @@ func (s *Service) triggerDue(ctx context.Context, startup bool) {
 			s.mu.Unlock()
 		}
 		if acct.ReceiveProtocol == "imap" {
-			if values.RealTimeReceive && idleCapacityFits(
-				idleAccountsByHost[accountSyncHost(acct)],
-				values.MaxIMAPConnectionsPerAccount,
-				values.MaxIMAPConnectionsPerServer,
-				values.MaxConcurrentSyncsPerServer,
-			) {
+			if values.RealTimeReceive {
 				s.startIdleWorker(ctx, acct.ID)
 			} else {
 				s.stopIdleWorker(acct.ID)
@@ -697,30 +685,13 @@ func accountSyncAddress(acct sqlcgen.Account) string {
 	return ""
 }
 
-func accountSyncHost(acct sqlcgen.Account) string {
-	addr := accountSyncAddress(acct)
-	if host, _, err := net.SplitHostPort(addr); err == nil {
-		addr = host
-	}
-	return strings.ToLower(addr)
-}
-
-// idleCapacityFits reserves one listener per account plus the configured
-// concurrent worker slots when dedicated worker connections are available.
-func idleCapacityFits(accountCount, perAccountLimit, perServerLimit, syncLimit int) bool {
-	if accountCount < 1 || perServerLimit < accountCount {
-		return false
-	}
-	if perAccountLimit < 2 {
-		return true
-	}
-	workerSlots := min(accountCount, syncLimit)
-	return accountCount+workerSlots <= perServerLimit
-}
-
 func isRateLimitError(err error) bool {
 	message := strings.ToLower(err.Error())
-	for _, phrase := range []string{"too many connections", "connection limit", "rate limit", "rate exceeded", "throttl"} {
+	for _, phrase := range []string{
+		"too many connections", "too many simultaneous connections", "connection limit",
+		"maximum number of connections", "connection quota",
+		"rate limit", "rate exceeded", "throttl",
+	} {
 		if strings.Contains(message, phrase) {
 			return true
 		}
@@ -732,7 +703,7 @@ func isRateLimitError(err error) bool {
 func (s *Service) syncIMAPAccount(ctx context.Context, acct sqlcgen.Account, creds account.Credentials, mailboxID uuid.UUID) error {
 	dial := s.imapDialer(acct, creds)
 	attempt := func(retryable bool) error {
-		return s.sessions.Do(ctx, acct.ID, false, dial, func(ctx context.Context, client *imapclient.Client) error {
+		return s.sessions.DoMutation(ctx, acct.ID, false, dial, func(ctx context.Context, client *imapclient.Client) error {
 			return s.syncIMAP(ctx, client, acct, mailboxID, retryable)
 		})
 	}
@@ -761,18 +732,10 @@ func (s *Service) imapDialer(acct sqlcgen.Account, creds account.Credentials) ma
 }
 
 func (s *Service) dialIMAP(ctx context.Context, cfg imapclient.Config) (*imapclient.Client, error) {
-	limit := s.settings.Current().MaxIMAPConnectionsPerServer
-	release, err := s.pacer.AcquireConnection(ctx, cfg.Address, limit)
-	if err != nil {
+	if err := s.pacer.Wait(ctx, cfg.Address); err != nil {
 		return nil, err
 	}
-	client, err := imapclient.Dial(ctx, cfg)
-	if err != nil {
-		release()
-		return nil, err
-	}
-	client.SetCloseHook(release)
-	return client, nil
+	return imapclient.Dial(ctx, cfg)
 }
 
 // dialPOP3 is the POP3 counterpart of dialIMAP.

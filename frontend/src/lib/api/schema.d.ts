@@ -1516,9 +1516,7 @@ export interface components {
             autoSync: boolean;
             realTimeReceive: boolean;
             startupSync: boolean;
-            maxImapConnectionsPerAccount: number;
             imapWorkIdleTimeoutSeconds: number;
-            maxImapConnectionsPerServer: number;
             maxConcurrentSyncsPerServer: number;
             autoReconnect: boolean;
             pop3IntervalSeconds: number;
@@ -1569,9 +1567,7 @@ export interface components {
             autoSync?: boolean;
             realTimeReceive?: boolean;
             startupSync?: boolean;
-            maxImapConnectionsPerAccount?: number;
             imapWorkIdleTimeoutSeconds?: number;
-            maxImapConnectionsPerServer?: number;
             maxConcurrentSyncsPerServer?: number;
             autoReconnect?: boolean;
             bodyPrefetchMaxBytes?: number;

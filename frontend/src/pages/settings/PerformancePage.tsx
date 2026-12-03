@@ -27,9 +27,7 @@ interface ConcurrencyForm {
   syncConcurrency: number;
   fetchConcurrency: number;
   envelopeBatchSize: number;
-  maxImapConnectionsPerAccount: number;
   imapWorkIdleTimeoutSeconds: number;
-  maxImapConnectionsPerServer: number;
   maxConcurrentSyncsPerServer: number;
   autoReconnect: boolean;
 }
@@ -42,9 +40,7 @@ export function PerformanceSettingsPage() {
     syncConcurrency: 2,
     fetchConcurrency: 2,
     envelopeBatchSize: 50,
-    maxImapConnectionsPerAccount: 2,
     imapWorkIdleTimeoutSeconds: 600,
-    maxImapConnectionsPerServer: 8,
     maxConcurrentSyncsPerServer: 2,
     autoReconnect: true,
   });
@@ -55,9 +51,7 @@ export function PerformanceSettingsPage() {
       syncConcurrency: query.data.concurrency.syncConcurrency,
       fetchConcurrency: query.data.concurrency.fetchConcurrency,
       envelopeBatchSize: query.data.envelopeBatchSize,
-      maxImapConnectionsPerAccount: query.data.maxImapConnectionsPerAccount,
       imapWorkIdleTimeoutSeconds: query.data.imapWorkIdleTimeoutSeconds,
-      maxImapConnectionsPerServer: query.data.maxImapConnectionsPerServer,
       maxConcurrentSyncsPerServer: query.data.maxConcurrentSyncsPerServer,
       autoReconnect: query.data.autoReconnect,
     });
@@ -115,16 +109,8 @@ export function PerformanceSettingsPage() {
       fail(`${t('settings.performance.envelopeBatchSize')}: 1–200`);
       return;
     }
-    if (form.maxImapConnectionsPerAccount < 1 || form.maxImapConnectionsPerAccount > 3) {
-      fail(`${t('settings.performance.maxImapConnectionsPerAccount')}: 1–3`);
-      return;
-    }
     if (form.imapWorkIdleTimeoutSeconds < 60 || form.imapWorkIdleTimeoutSeconds > 3600) {
       fail(`${t('settings.performance.workConnectionIdleTimeout')}: 60–3600`);
-      return;
-    }
-    if (form.maxImapConnectionsPerServer < 1 || form.maxImapConnectionsPerServer > 64) {
-      fail(`${t('settings.performance.maxImapConnectionsPerServer')}: 1–64`);
       return;
     }
     if (form.maxConcurrentSyncsPerServer < 1 || form.maxConcurrentSyncsPerServer > 32) {
@@ -135,9 +121,7 @@ export function PerformanceSettingsPage() {
       syncConcurrency: form.syncConcurrency,
       fetchConcurrency: form.fetchConcurrency,
       envelopeBatchSize: form.envelopeBatchSize,
-      maxImapConnectionsPerAccount: form.maxImapConnectionsPerAccount,
       imapWorkIdleTimeoutSeconds: form.imapWorkIdleTimeoutSeconds,
-      maxImapConnectionsPerServer: form.maxImapConnectionsPerServer,
       maxConcurrentSyncsPerServer: form.maxConcurrentSyncsPerServer,
       autoReconnect: form.autoReconnect,
     });
@@ -210,28 +194,12 @@ export function PerformanceSettingsPage() {
             onChange={(value) => update('envelopeBatchSize', value)}
           />
           <NumberField
-            id="performance-imap-account-connections"
-            label={t('settings.performance.maxImapConnectionsPerAccount')}
-            value={form.maxImapConnectionsPerAccount}
-            min={1}
-            max={3}
-            onChange={(value) => update('maxImapConnectionsPerAccount', value)}
-          />
-          <NumberField
             id="performance-imap-work-idle"
             label={t('settings.performance.workConnectionIdleTimeout')}
             value={form.imapWorkIdleTimeoutSeconds}
             min={60}
             max={3600}
             onChange={(value) => update('imapWorkIdleTimeoutSeconds', value)}
-          />
-          <NumberField
-            id="performance-imap-server-connections"
-            label={t('settings.performance.maxImapConnectionsPerServer')}
-            value={form.maxImapConnectionsPerServer}
-            min={1}
-            max={64}
-            onChange={(value) => update('maxImapConnectionsPerServer', value)}
           />
           <NumberField
             id="performance-sync-server-concurrency"

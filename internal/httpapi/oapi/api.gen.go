@@ -995,8 +995,6 @@ type Settings struct {
 	LogLevel                        *SettingsLogLevel               `json:"logLevel,omitempty"`
 	MaxAttachmentBytes              int                             `json:"maxAttachmentBytes"`
 	MaxConcurrentSyncsPerServer     int                             `json:"maxConcurrentSyncsPerServer"`
-	MaxImapConnectionsPerAccount    int                             `json:"maxImapConnectionsPerAccount"`
-	MaxImapConnectionsPerServer     int                             `json:"maxImapConnectionsPerServer"`
 	MicrosoftClientId               string                          `json:"microsoftClientId"`
 	MicrosoftSecretSet              bool                            `json:"microsoftSecretSet"`
 	NetworkAvatars                  bool                            `json:"networkAvatars"`
@@ -1063,8 +1061,6 @@ type SettingsUpdate struct {
 	LogLevel                        *SettingsUpdateLogLevel                `json:"logLevel,omitempty"`
 	MaxAttachmentBytes              *int                                   `json:"maxAttachmentBytes,omitempty"`
 	MaxConcurrentSyncsPerServer     *int                                   `json:"maxConcurrentSyncsPerServer,omitempty"`
-	MaxImapConnectionsPerAccount    *int                                   `json:"maxImapConnectionsPerAccount,omitempty"`
-	MaxImapConnectionsPerServer     *int                                   `json:"maxImapConnectionsPerServer,omitempty"`
 	MicrosoftClientId               *string                                `json:"microsoftClientId,omitempty"`
 	MicrosoftClientSecret           *string                                `json:"microsoftClientSecret,omitempty"`
 	NetworkAvatars                  *bool                                  `json:"networkAvatars,omitempty"`
