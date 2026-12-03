@@ -195,6 +195,14 @@ IMAP 连接池:
 4. 本地解析头部的 `Message-ID`, `References`, `In-Reply-To`, 主题, 地址和日期, 归并线程; 不请求 IMAP `ENVELOPE`, 避免服务端的畸形结构拖垮整批.
 5. 写入消息元数据, 更新文件夹计数, 然后进入正文预取队列.
 
+会话归并:
+
+- 会话只在一个账号内归并, 跨账号邮件不合并.
+- 归并顺序: 从后往前按 `References`/`In-Reply-To` 查找已存消息, 命中则加入其 thread; 未命中时, 引用同一 Message-ID 的兄弟消息归并到一起; 父消息晚于子消息入库时, 通过子消息的引用收养; 都没有时新建 thread. 不启用主题回退, 避免同主题的不同对话误并.
+- IMAP 入库在插入事务内归并; POP3 先 upsert 再回写 thread; 本地保存的已发送副本在发送成功入库时走同一套归并.
+- 每次启动检查 `thread_rebuild_version`; 首次运行按引用链重建会话并刷新 `threads.message_count`, 合并历史拆分; 重复运行幂等.
+- `GET /threads/{id}` 按 `dedupe_key` 去重多文件夹副本, 优先已发送和收件箱副本, 按写入时间升序返回.
+
 增量同步:
 
 - 支持 `CONDSTORE` 时读取 `HIGHESTMODSEQ`, 并用 `UID FETCH ... CHANGEDSINCE` 更新变更标志; 不支持时回退到 UID 增量搜索和最近窗口标志刷新.
@@ -257,7 +265,7 @@ POP3 没有文件夹, 服务端标志和 IDLE. 兼容层不模拟不存在的语
 - 已读, 标记, 归档只写本地, 不回传服务器.
 - 默认在服务器保留副本 (`pop3_leave_on_server=true`), 避免多个客户端或服务端其他设备丢信.
 - 删除默认只影响本地. 开启 `pop3_delete_on_server` 后, 移入已删除文件夹或永久删除时执行 `DELE`, 并且必须在同一会话 `QUIT` 才提交; 失败进入重试.
-- 发送成功后无法 APPEND 到服务器 Sent, 在本地 Sent 文件夹保存副本.
+- 发送成功后无法 APPEND 到服务器 Sent, 在本地 Sent 文件夹保存副本并加入原邮件会话.
 - UIDL 不可用时退化为 `Message-ID` + 日期 + 大小的哈希标识, 并在界面提示可能重复.
 - 同一邮箱同时配置 IMAP 和 POP3 会产生两份独立数据, 添加账号时警告, 不自动合并.
 

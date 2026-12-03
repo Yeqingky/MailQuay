@@ -327,7 +327,7 @@ func (s *Service) storeLocalSent(ctx context.Context, acct sqlcgen.Account, draf
 	received := time.Now().UTC()
 	headerID := makeMessageID(acct.Email)
 	dedupe := message.DedupeKey("", headerID, sha, sent.ID.String(), nil)
-	row, err := s.store.InsertMessage(ctx, sqlcgen.InsertMessageParams{
+	msg := sqlcgen.InsertMessageParams{
 		ID: uuid.MustParse(platform.NewID()), AccountID: acct.ID, MailboxID: sent.ID,
 		Uid: nil, Pop3Uidl: nil, Modseq: nil, MessageIDHeader: headerID,
 		ProviderMsgID: "", DedupeKey: dedupe, InReplyTo: draft.InReplyTo,
@@ -335,6 +335,26 @@ func (s *Service) storeLocalSent(ctx context.Context, acct sqlcgen.Account, draf
 		SentAt: &received, ReceivedAt: received, Size: int64(len(raw)), Flags: []string{"\\Seen"},
 		Keywords: []string{}, LocalFlag: false, PreservedAt: nil, Snippet: truncateRunes(draft.BodyText, 180),
 		HasAttachments: false, RawSha256: sha, BodyState: "cached", AttachmentsState: "missing",
+	}
+	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
+		threadID, err := message.ResolveThread(ctx, q, acct.ID, draft.InReplyTo, headers.References, headers.Subject, headerID, received)
+		if err != nil {
+			return err
+		}
+		msg.ThreadID = threadID
+		row, err := q.InsertMessage(ctx, msg)
+		if err != nil {
+			return err
+		}
+		if threadID != nil {
+			if err := q.IncrementThread(ctx, sqlcgen.IncrementThreadParams{ID: *threadID, LastMessageAt: received}); err != nil {
+				return err
+			}
+		}
+		_, err = q.EnqueueSearchJob(ctx, sqlcgen.EnqueueSearchJobParams{
+			ID: uuid.MustParse(platform.NewID()), MessageID: row.ID, Op: "index",
+		})
+		return err
 	})
 	if err != nil {
 		return err
@@ -342,9 +362,6 @@ func (s *Service) storeLocalSent(ctx context.Context, acct sqlcgen.Account, draf
 	if draft.BodyText != "" {
 		_ = s.blobs.PutText(sha, []byte(draft.BodyText))
 	}
-	_, _ = s.store.EnqueueSearchJob(ctx, sqlcgen.EnqueueSearchJobParams{
-		ID: uuid.MustParse(platform.NewID()), MessageID: row.ID, Op: "index",
-	})
 	_ = s.store.UpdateMailboxCounts(ctx, sqlcgen.UpdateMailboxCountsParams{ID: sent.ID, Total: sent.Total + 1, Unread: sent.Unread})
 	return nil
 }

@@ -160,9 +160,49 @@ UPDATE messages SET snippet = $2, updated_at = now() WHERE id = $1;
 -- name: UpdateMessageThread :exec
 UPDATE messages SET thread_id = $2, updated_at = now() WHERE id = $1;
 
+-- name: SetMessagesThread :exec
+UPDATE messages SET thread_id = sqlc.arg(thread_id), updated_at = now()
+WHERE id = ANY(sqlc.arg(ids)::uuid[]);
+
 -- name: FindMessageByHeader :one
 SELECT * FROM messages
-WHERE account_id = $1 AND lower(message_id_header) = lower($2) AND message_id_header <> ''
+WHERE account_id = $1
+  AND lower(trim(both '<>' from message_id_header)) = lower($2)
+  AND message_id_header <> ''
+ORDER BY received_at DESC LIMIT 1;
+
+-- name: FindMessagesByHeaders :many
+SELECT * FROM messages
+WHERE account_id = sqlc.arg(account_id)
+  AND message_id_header <> ''
+  AND lower(trim(both '<>' from message_id_header)) = ANY(sqlc.arg(ids)::text[])
+ORDER BY received_at DESC;
+
+-- name: FindMessageReferencingHeader :one
+SELECT * FROM messages
+WHERE account_id = sqlc.arg(account_id)
+  AND message_id_header <> ''
+  AND (
+      lower(trim(both '<>' from in_reply_to)) = lower(sqlc.arg(msg_id))
+      OR EXISTS (
+          SELECT 1 FROM unnest(references_list) AS ref
+          WHERE lower(trim(both '<>' from ref)) = lower(sqlc.arg(msg_id))
+      )
+  )
+ORDER BY received_at DESC LIMIT 1;
+
+-- name: FindMessageSharingReferences :one
+SELECT * FROM messages
+WHERE account_id = sqlc.arg(account_id)
+  AND message_id_header <> ''
+  AND thread_id IS NOT NULL
+  AND (
+      lower(trim(both '<>' from in_reply_to)) = ANY(sqlc.arg(ids)::text[])
+      OR EXISTS (
+          SELECT 1 FROM unnest(references_list) AS ref
+          WHERE lower(trim(both '<>' from ref)) = ANY(sqlc.arg(ids)::text[])
+      )
+  )
 ORDER BY received_at DESC LIMIT 1;
 
 -- name: ListMessageViewsForAccount :many
@@ -173,6 +213,10 @@ ORDER BY m.received_at DESC;
 
 -- name: ListAllMessages :many
 SELECT * FROM messages ORDER BY received_at;
+
+-- name: ListThreadRebuildMessages :many
+SELECT id, account_id, thread_id, message_id_header, in_reply_to, references_list, subject, sent_at, received_at
+FROM messages ORDER BY account_id, received_at;
 
 -- name: ListSearchableMessages :many
 SELECT * FROM messages ORDER BY received_at;

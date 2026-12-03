@@ -18,6 +18,7 @@ export const messageKeys = {
   list: (params: ListMessagesParams) => ['messages', 'list', params] as const,
   detail: (id: string) => ['messages', 'detail', id] as const,
   body: (id: string) => ['messages', 'body', id] as const,
+  thread: (id: string) => ['messages', 'thread', id] as const,
 };
 
 export async function fetchMessages(params: ListMessagesParams): Promise<MessagePage> {
@@ -42,6 +43,11 @@ export async function fetchMessage(id: string): Promise<MessageDetail> {
 
 export async function fetchMessageBody(id: string): Promise<MessageBody> {
   return unwrap(await api.GET('/messages/{id}/body', { params: { path: { id } } }));
+}
+
+export async function fetchThread(id: string): Promise<MessageSummary[]> {
+  const data = unwrap(await api.GET('/threads/{id}', { params: { path: { id } } }));
+  return data.messages;
 }
 
 export async function updateMessage(

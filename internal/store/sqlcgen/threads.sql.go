@@ -12,6 +12,16 @@ import (
 	"github.com/google/uuid"
 )
 
+const deleteEmptyThreads = `-- name: DeleteEmptyThreads :exec
+DELETE FROM threads t
+WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id)
+`
+
+func (q *Queries) DeleteEmptyThreads(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, deleteEmptyThreads)
+	return err
+}
+
 const getThread = `-- name: GetThread :one
 SELECT id, account_id, subject_norm, last_message_at, message_count, created_at, updated_at FROM threads WHERE id = $1
 `
@@ -101,6 +111,21 @@ func (q *Queries) ListThreadMessages(ctx context.Context, threadID *uuid.UUID) (
 		return nil, err
 	}
 	return items, nil
+}
+
+const refreshThreadStats = `-- name: RefreshThreadStats :exec
+UPDATE threads t SET
+    message_count = (SELECT count(*)::int FROM messages m WHERE m.thread_id = t.id),
+    last_message_at = COALESCE(
+        (SELECT max(COALESCE(m.sent_at, m.received_at)) FROM messages m WHERE m.thread_id = t.id),
+        t.last_message_at
+    ),
+    updated_at = now()
+`
+
+func (q *Queries) RefreshThreadStats(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, refreshThreadStats)
+	return err
 }
 
 const upsertThread = `-- name: UpsertThread :one

@@ -246,7 +246,7 @@ frontend/
 | `features/accounts` | 邮箱账号, 连接地址, 凭据, OAuth 跳转, 连接状态 |
 | `features/mailboxes` | 固定入口, 其他分组, 未读徽标, 同步模式 |
 | `features/message-list` | 游标分页, 虚拟滚动, 多选, 批量操作, 快捷键 |
-| `features/message-view` | 头部信息, 正文 iframe, 附件, 回复和本地归档操作 |
+| `features/message-view` | 会话堆叠, 头部信息, 正文 iframe, 附件, 回复和本地归档操作 |
 | `features/archive` | 本地归档列表, 归档阅读, 原始邮件和附件下载 |
 | `features/compose` | 写邮件浮层, 发件账号选择, 草稿编辑, 附件上传, 发送状态 |
 | `features/search` | 展开/收起搜索面板, 标题/全部模式, 账号/收件人/发件人/附件筛选, 按当前页面确定文件夹范围, 结果列表 |
@@ -479,7 +479,7 @@ frontend/
 | `attachments` | `id`, `message_id`, `part_path`, `filename`, `content_type`, `size`, `sha256`, `disposition`, `content_id` | 附件元数据与 blob 引用 |
 | `uploaded_attachments` | `id`, `filename`, `content_type`, `size`, `sha256` | 写邮件上传的附件, 发送时从 blob 读取 |
 | `local_archives` | `id`, `origin_account_id`, `origin_account_email`, `origin_mailbox_path`, `message_id_header`, `subject`, `from`, `to`, `cc`, `bcc`, `sent_at`, `received_at`, `size`, `raw_sha256`, `text_sha256`, `has_attachments`, `attachments`, `archived_at` | 独立本地归档; 不级联账号或文件夹, 保存完整原文和附件元数据 |
-| `threads` | `id`, `account_id`, `subject_norm`, `last_message_at`, `message_count` | 会话归并结果 |
+| `threads` | `id`, `account_id`, `subject_norm`, `last_message_at`, `message_count` | 账号内会话归并结果; 按引用链重建 |
 | `drafts` | `id`, `account_id`, `in_reply_to`, `headers`, `body_text`, `body_html`, `attachments`, `revision`, `content_hash`, `origin`, `remote_uid`, `remote_uidvalidity`, `sync_state`, `conflict_of`, `status`, `sent_message_id`, `last_error`, `updated_at` | `status` 为 `editing`, `sending`, `failed`, `copy_failed`, `sent`; `sent` 后只移出草稿列表, 不删除行 |
 | `outbox` | `id`, `account_id`, `draft_id`, `message_id_header`, `status`, `scheduled_at`, `attempts`, `next_attempt_at`, `lease_until`, `last_error`, `sent_at` | `scheduled`, `pending`, `sending`, `sent`, `failed`, `copy_failed`, `cancelled`; `scheduled_at` 为 UTC |
 | `pending_ops` | `id`, `account_id`, `mailbox_id`, `message_id`, `uid`, `kind`, `payload`, `status`, `attempts`, `next_attempt_at`, `last_error` | IMAP 写操作队列, `kind` 为 `flags`, `move`, `delete`, `append`; POP3 只用 `pop3_delete` |
@@ -493,7 +493,7 @@ frontend/
 - `accounts(email)` 在 `deleted_at IS NULL` 时唯一, 允许删除后重新添加同一邮箱.
 - `mailboxes(account_id, path)` 唯一; `messages(mailbox_id, uid)` 在 `uid` 非空时唯一, `messages(mailbox_id, pop3_uidl)` 在 `pop3_uidl` 非空时唯一.
 - `messages(account_id, received_at DESC, id DESC)` 支持统一收件箱游标分页.
-- `messages(thread_id, sent_at)` 支持会话视图.
+- `messages(thread_id, sent_at)` 支持会话视图; `messages(account_id, lower(trim(both '<>' from message_id_header)))` 支持按引用链查找父消息.
 - `messages(mailbox_id, flags)` 部分索引用于未读计数; `messages(account_id, local_flag)` 过滤本地标记.
 - `messages(account_id, dedupe_key)` 支持"全部/未读/标记"和搜索去重; `dedupe_key` 在入库时按稳定消息 ID, Message-ID, 原文哈希, UID 的优先级生成.
 - `outbox(status, next_attempt_at)` 支持 worker 领取.

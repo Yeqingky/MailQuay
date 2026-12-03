@@ -31,9 +31,12 @@ import {
   updateMessage,
   messageKeys,
   type MessageDetail,
+  type MessageSummary,
 } from '@/features/message-list/api';
-import { useMessageBody, useMessageDetail } from '@/features/message-list/useMessages';
+import { useMessageBody, useMessageDetail, useMessageThread } from '@/features/message-list/useMessages';
 import { patchMessageCaches } from '@/features/message-list/messageCache';
+import { readEventMessage } from '@/features/message-list/eventPayload';
+import { subscribeMailEvent, type MessageEventPayload } from '@/lib/events/bus';
 import { MailFrame, useMailFrame } from './SafeMailFrame';
 import { messageAttachmentUrl, messageRawUrl } from './downloads';
 import { useCidImages } from './useCidImages';
@@ -41,11 +44,283 @@ import { useComposeLauncher } from '@/features/compose/useComposeLauncher';
 import { isSenderImagesAllowed, allowSenderImages } from '@/lib/mail/remoteImages';
 import { useUiStore } from '@/stores/ui';
 
+const ROLE_LABEL_KEYS: Record<string, string> = {
+  inbox: 'nav.inbox',
+  sent: 'nav.sent',
+  drafts: 'nav.drafts',
+  trash: 'nav.trash',
+  junk: 'nav.junk',
+  archive: 'nav.archive',
+};
+
+function messageTime(summary: MessageSummary): number {
+  const raw = summary.sentAt ?? summary.receivedAt;
+  const parsed = raw ? Date.parse(raw) : 0;
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+/** Conversations are shown in the order the mail was written. */
+function sortedThread(messages: MessageSummary[]): MessageSummary[] {
+  return [...messages].sort((a, b) => messageTime(a) - messageTime(b));
+}
+
 function DetailRow({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="flex gap-3 text-xs">
       <dt className="w-20 shrink-0 text-muted-foreground">{label}</dt>
       <dd className="min-w-0 break-words">{children}</dd>
+    </div>
+  );
+}
+
+function ConversationRow({
+  summary,
+  onOpen,
+}: {
+  summary: MessageSummary;
+  onOpen: () => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const roleKey = summary.mailboxRole ? ROLE_LABEL_KEYS[summary.mailboxRole] : undefined;
+  const roleLabel = roleKey ? t(roleKey) : summary.mailboxPath;
+  const sender = summary.from?.name || summary.from?.email || t('common.none');
+  const time = formatDate(summary.sentAt ?? summary.receivedAt, i18n.language, undefined, {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  });
+  const recipientLine =
+    summary.mailboxRole === 'sent' && summary.to?.length
+      ? `${t('common.to')}: ${formatAddressList(summary.to, i18n.language)}`
+      : '';
+
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className="flex w-full items-start gap-3 rounded-xl border bg-card px-3 py-2.5 text-left transition-colors hover:bg-accent/40"
+    >
+      <SenderAvatar
+        className="mt-0.5 size-8 shrink-0"
+        name={summary.from?.name}
+        email={summary.from?.email}
+        fallback={summary.subject}
+      />
+      <div className="min-w-0 flex-1">
+        <div className="flex items-baseline gap-2">
+          {summary.unread ? (
+            <span className="size-1.5 shrink-0 rounded-full bg-primary" aria-hidden="true" />
+          ) : null}
+          <p className={`truncate text-sm ${summary.unread ? 'font-semibold' : 'font-medium'}`}>
+            {sender}
+          </p>
+          <span className="ml-auto shrink-0 text-xs text-muted-foreground">{time}</span>
+          {roleLabel ? (
+            <Badge variant="outline" className="shrink-0 text-[10px] font-normal">
+              {roleLabel}
+            </Badge>
+          ) : null}
+        </div>
+        <p className="mt-0.5 truncate text-xs text-muted-foreground">
+          {summary.snippet || recipientLine}
+        </p>
+      </div>
+    </button>
+  );
+}
+
+function MessageHeader({
+  message,
+  detailsOpen,
+  onToggleDetails,
+}: {
+  message: MessageDetail;
+  detailsOpen: boolean;
+  onToggleDetails: () => void;
+}) {
+  const { t, i18n } = useTranslation();
+
+  return (
+    <>
+      <div className="flex items-start gap-3">
+        <SenderAvatar
+          className="mt-0.5 size-9 shrink-0"
+          name={message.from?.name}
+          email={message.from?.email}
+          fallback={message.subject}
+        />
+        <div className="min-w-0 flex-1">
+          <p className="text-sm text-muted-foreground">
+            {formatAddress(message.from)}
+            {message.accountEmail ? ` · ${message.accountEmail}` : ''}
+          </p>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            {t('common.to')}: {formatAddressList(message.to, i18n.language) || t('common.none')}
+            {message.cc && message.cc.length > 0
+              ? ` · ${t('common.cc')}: ${formatAddressList(message.cc, i18n.language)}`
+              : null}
+          </p>
+        </div>
+        <div className="flex shrink-0 flex-col items-end gap-1">
+          <p className="whitespace-nowrap text-xs text-muted-foreground">
+            {formatDate(message.receivedAt ?? message.sentAt, i18n.language, undefined, {
+              dateStyle: 'medium',
+              timeStyle: 'short',
+            })}
+          </p>
+          <div className="flex flex-wrap items-center justify-end gap-1">
+            {message.mailboxRole && ROLE_LABEL_KEYS[message.mailboxRole] ? (
+              <Badge variant="outline">{t(ROLE_LABEL_KEYS[message.mailboxRole])}</Badge>
+            ) : message.mailboxPath ? (
+              <Badge variant="outline">{message.mailboxPath}</Badge>
+            ) : null}
+            {message.marked ? (
+              <Badge variant="outline">
+                <Star className="size-3 fill-current" aria-hidden="true" />
+                {t('mail.markedIndicator')}
+              </Badge>
+            ) : null}
+            {message.preserved ? (
+              <Badge variant="secondary">{t('mail.preservedIndicator')}</Badge>
+            ) : null}
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-7 px-2 text-xs"
+              onClick={onToggleDetails}
+              aria-expanded={detailsOpen}
+            >
+              <Info className="size-3.5" aria-hidden="true" />
+              {detailsOpen ? t('reader.hideDetails') : t('reader.showDetails')}
+            </Button>
+          </div>
+        </div>
+      </div>
+
+      {detailsOpen ? (
+        <div className="mt-2 space-y-1.5 rounded-lg border bg-muted/30 p-3">
+          <DetailRow label={t('common.from')}>{formatAddress(message.from)}</DetailRow>
+          <DetailRow label={t('common.to')}>
+            {formatAddressList(message.to, i18n.language) || t('common.none')}
+          </DetailRow>
+          {message.bcc && message.bcc.length > 0 ? (
+            <DetailRow label={t('common.bcc')}>
+              {formatAddressList(message.bcc, i18n.language)}
+            </DetailRow>
+          ) : null}
+          {message.messageIdHeader ? (
+            <DetailRow label={t('reader.messageId')}>{message.messageIdHeader}</DetailRow>
+          ) : null}
+          {message.mailboxPath ? (
+            <DetailRow label={t('archive.originalMailbox')}>{message.mailboxPath}</DetailRow>
+          ) : null}
+          <DetailRow label={t('common.size')}>{formatBytes(message.size, i18n.language)}</DetailRow>
+        </div>
+      ) : null}
+
+      {message.preserved ? (
+        <p className="mt-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+          {t('reader.preserved')}
+        </p>
+      ) : null}
+    </>
+  );
+}
+
+function MessageAttachments({
+  messageId,
+  attachments,
+}: {
+  messageId: string;
+  attachments: NonNullable<MessageDetail['attachments']>;
+}) {
+  const { t, i18n } = useTranslation();
+  if (attachments.length === 0) {
+    return null;
+  }
+
+  return (
+    <div className="mt-3">
+      <p className="mb-1.5 text-xs font-medium text-muted-foreground">
+        {t('reader.attachmentsTitle')}
+      </p>
+      <ul className="flex flex-wrap gap-2">
+        {attachments.map((attachment) => (
+          <li key={attachment.id}>
+            <a
+              href={messageAttachmentUrl(messageId, attachment.id)}
+              className="flex max-w-72 items-center gap-2 rounded-lg border bg-card px-2.5 py-1.5 text-xs hover:bg-accent"
+              aria-label={t('reader.downloadAttachment', { name: attachment.filename })}
+            >
+              <Paperclip className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <span className="min-w-0 truncate">{attachment.filename}</span>
+              <span className="shrink-0 text-muted-foreground">
+                {formatBytes(attachment.size, i18n.language)}
+              </span>
+              <Download className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            </a>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function RemoteImagesBar({
+  blocked,
+  onAllow,
+}: {
+  blocked: number;
+  onAllow: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div className="flex flex-wrap items-center gap-2 border-b bg-muted/40 px-4 py-2 text-xs md:px-6">
+      <ImageOff className="size-3.5 text-muted-foreground" aria-hidden="true" />
+      <span className="text-muted-foreground">
+        {t('reader.remoteImagesBlockedCount', { count: blocked })}
+      </span>
+      <Button variant="outline" size="sm" className="ml-auto h-7 text-xs" onClick={onAllow}>
+        {t('reader.loadRemoteImages')}
+      </Button>
+    </div>
+  );
+}
+
+function BodyPane({
+  className,
+  pending,
+  hasBody,
+  documentHtml,
+  error,
+  onRetry,
+}: {
+  className: string;
+  pending: boolean;
+  hasBody: boolean;
+  documentHtml: string;
+  error: unknown;
+  onRetry: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div className={className}>
+      {!hasBody ? (
+        pending ? (
+          <LoadingState label={t('reader.bodyLoading')} />
+        ) : (
+          <ErrorState
+            title={t('reader.bodyErrorTitle')}
+            error={error}
+            onRetry={onRetry}
+          />
+        )
+      ) : (
+        <MailFrame
+          documentHtml={documentHtml}
+          title={t('mail.readerPane')}
+          className="h-full w-full rounded-xl border bg-card"
+        />
+      )}
     </div>
   );
 }
@@ -61,25 +336,57 @@ export function MessageReader({
   onDeleted: () => void;
   readOnly?: boolean;
 }) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const queryClient = useQueryClient();
   const messageError = useErrorMessage();
   const { launch } = useComposeLauncher();
-  const detail = useMessageDetail(messageId);
-  const body = useMessageBody(messageId);
+  const [expandedId, setExpandedId] = useState(messageId);
+  const detail = useMessageDetail(expandedId);
+  const body = useMessageBody(expandedId);
+  const threadId = detail.data?.threadId ?? null;
+  const thread = useMessageThread(threadId);
+  const threadMessages = thread.data ? sortedThread(thread.data) : null;
+  const conversationMessages =
+    threadMessages !== null && threadMessages.length > 1 ? threadMessages : null;
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [allowed, setAllowed] = useState(false);
   const autoLoadRemoteImages = useUiStore((state) => state.autoLoadRemoteImages);
-  const markedReadRef = useRef<string | null>(null);
+  const markedReadRef = useRef(new Set<string>());
 
   const message = detail.data;
+  const activeId = message?.id ?? expandedId;
   const inTrash = message?.mailboxRole === 'trash';
+  const canModify = !readOnly && message?.mailboxRole !== 'sent';
   const senderEmail = message?.from?.email;
   // Derive the consent during render so the first frame already reflects the
   // stored sender choice. A post-mount state flip would race the srcdoc load.
   const allowRemoteImages =
     autoLoadRemoteImages || allowed || isSenderImagesAllowed(senderEmail);
+
+  useEffect(() => {
+    setExpandedId(messageId);
+  }, [messageId]);
+
+  useEffect(() => {
+    setDetailsOpen(false);
+  }, [expandedId]);
+
+  // The selected list row may be a deduped copy that the conversation omits;
+  // fall back to the newest message of the thread in that case.
+  useEffect(() => {
+    if (!threadMessages || threadMessages.length === 0) return;
+    if (threadMessages.some((entry) => entry.id === expandedId)) return;
+    setExpandedId(threadMessages[threadMessages.length - 1].id);
+  }, [expandedId, threadMessages]);
+
+  const patchThread = (updater: (summary: MessageSummary) => MessageSummary | null) => {
+    if (!threadId) return;
+    queryClient.setQueryData<MessageSummary[]>(messageKeys.thread(threadId), (previous) => {
+      if (!previous) return previous;
+      return previous.map(updater).filter((entry): entry is MessageSummary => entry !== null);
+    });
+  };
 
   const applyUpdate = (update: { unread?: boolean; marked?: boolean }) => {
     if (!message) return;
@@ -90,18 +397,21 @@ export function MessageReader({
     patchMessageCaches(queryClient, (summary) =>
       summary.id === message.id ? { ...summary, ...update } : summary,
     );
+    patchThread((summary) =>
+      summary.id === message.id ? { ...summary, ...update } : summary,
+    );
   };
 
   const update = useMutation({
     mutationFn: (patch: { unread?: boolean; marked?: boolean }) =>
-      updateMessage(messageId, patch),
+      updateMessage(activeId, patch),
     onMutate: (patch) => applyUpdate(patch),
     onError: (error) => {
       toast(t('common.updateFailed'), {
         description: messageError(error),
         variant: 'destructive',
       });
-      void queryClient.invalidateQueries({ queryKey: ['messages'] });
+      void queryClient.invalidateQueries({ queryKey: messageKeys.all });
     },
     onSuccess: (updated) => {
       // Flag updates do not change attachments. Keep a cached non-empty list
@@ -116,20 +426,56 @@ export function MessageReader({
             : (previous.attachments ?? updated.attachments),
         };
       });
+      patchThread((summary) =>
+        summary.id === updated.id
+          ? { ...summary, unread: updated.unread, marked: updated.marked }
+          : summary,
+      );
     },
   });
 
   useEffect(() => {
     if (readOnly) return;
-    if (!message || !message.unread || markedReadRef.current === message.id) return;
-    markedReadRef.current = message.id;
+    if (!message || !message.unread || markedReadRef.current.has(message.id)) return;
+    markedReadRef.current.add(message.id);
     update.mutate({ unread: false });
-    // The mutation object is stable enough here; this runs once per selected message.
+    // The mutation object is stable enough here; this runs once per expanded message.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [message?.id, message?.unread, readOnly]);
 
+  useEffect(() => {
+    if (!threadId) return;
+    const key = messageKeys.thread(threadId);
+    const unsubscribeNew = subscribeMailEvent<MessageEventPayload>('message.new', (payload) => {
+      const summary = readEventMessage(payload?.message);
+      if (!summary || summary.threadId !== threadId) return;
+      queryClient.setQueryData<MessageSummary[]>(key, (previous) => {
+        if (!previous) return previous;
+        if (previous.some((entry) => entry.id === summary.id)) return previous;
+        return sortedThread([...previous, summary]);
+      });
+    });
+    const unsubscribeRemoved = subscribeMailEvent<MessageEventPayload>(
+      'message.removed',
+      (payload) => {
+        if (!payload?.messageId) return;
+        queryClient.setQueryData<MessageSummary[]>(key, (previous) =>
+          previous ? previous.filter((entry) => entry.id !== payload.messageId) : previous,
+        );
+      },
+    );
+    const unsubscribeReconnect = subscribeMailEvent('stream.reconnected', () => {
+      void queryClient.invalidateQueries({ queryKey: key });
+    });
+    return () => {
+      unsubscribeNew();
+      unsubscribeRemoved();
+      unsubscribeReconnect();
+    };
+  }, [queryClient, threadId]);
+
   const archive = useMutation({
-    mutationFn: () => archiveMessage(messageId),
+    mutationFn: () => archiveMessage(activeId),
     onSuccess: () => {
       toast(t('reader.archiveSuccess'));
       void queryClient.invalidateQueries({ queryKey: ['archive'] });
@@ -139,16 +485,28 @@ export function MessageReader({
   });
 
   const remove = useMutation({
-    mutationFn: () => deleteMessage(messageId),
+    mutationFn: () => deleteMessage(activeId),
     onSuccess: () => {
       toast(t('mail.deleteSuccess'));
       patchMessageCaches(queryClient, (summary) =>
-        summary.id === messageId ? null : summary,
+        summary.id === activeId ? null : summary,
       );
-      void queryClient.invalidateQueries({ queryKey: ['messages'] });
+      let remaining: MessageSummary[] | undefined;
+      if (threadId) {
+        queryClient.setQueryData<MessageSummary[]>(messageKeys.thread(threadId), (previous) => {
+          if (!previous) return previous;
+          remaining = previous.filter((entry) => entry.id !== activeId);
+          return remaining;
+        });
+      }
+      void queryClient.invalidateQueries({ queryKey: messageKeys.all });
       void queryClient.invalidateQueries({ queryKey: ['mailboxes'] });
       setDeleteOpen(false);
-      onDeleted();
+      if (remaining && remaining.length > 0) {
+        setExpandedId(remaining[remaining.length - 1].id);
+      } else {
+        onDeleted();
+      }
     },
     onError: (error) =>
       toast(t('common.deleteFailed'), { description: messageError(error), variant: 'destructive' }),
@@ -164,11 +522,10 @@ export function MessageReader({
     cidImages,
   });
 
-  if (detail.isPending && !message) {
-    return <LoadingState label={t('reader.loading')} />;
-  }
-
-  if (!message) {
+  if (!message && !threadMessages) {
+    if (detail.isPending) {
+      return <LoadingState label={t('reader.loading')} />;
+    }
     return (
       <ErrorState
         title={t('reader.errorTitle')}
@@ -178,10 +535,11 @@ export function MessageReader({
     );
   }
 
-  const attachments = (message.attachments ?? body.data?.attachments ?? []).filter(
+  const attachments = (message?.attachments ?? body.data?.attachments ?? []).filter(
     (attachment) => !(attachment.contentId && attachment.contentType.startsWith('image/')),
   );
   const reply = (mode: 'reply' | 'forward') => {
+    if (!message) return;
     void launch({
       mode,
       message,
@@ -189,6 +547,33 @@ export function MessageReader({
       messageBodyText: body.data?.text,
       accountId: message.accountId,
     });
+  };
+
+  const allowImages = () => {
+    allowSenderImages(senderEmail);
+    setAllowed(true);
+    toast(t('reader.imagesAllowed'));
+  };
+
+  const remoteBar =
+    frame.blockedRemoteImages > 0 && !allowRemoteImages ? (
+      <RemoteImagesBar blocked={frame.blockedRemoteImages} onAllow={allowImages} />
+    ) : null;
+
+  const bodyPane = (className: string) => (
+    <BodyPane
+      className={className}
+      pending={body.isPending}
+      hasBody={Boolean(body.data)}
+      documentHtml={frame.documentHtml}
+      error={body.error}
+      onRetry={() => void body.refetch()}
+    />
+  );
+
+  const openMessage = (id: string) => {
+    setExpandedId(id);
+    setDetailsOpen(false);
   };
 
   return (
@@ -208,245 +593,177 @@ export function MessageReader({
         >
           <ArrowLeft className="size-4" aria-hidden="true" />
         </Button>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label={t('reader.reply')}
-              onClick={() => reply('reply')}
-            >
-              <Reply className="size-4" aria-hidden="true" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>{t('reader.reply')}</TooltipContent>
-        </Tooltip>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label={t('reader.forward')}
-              onClick={() => reply('forward')}
-            >
-              <ForwardIcon />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>{t('reader.forward')}</TooltipContent>
-        </Tooltip>
-        {readOnly ? null : (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label={message.marked ? t('reader.unmark') : t('reader.mark')}
-                aria-pressed={message.marked}
-                onClick={() => update.mutate({ marked: !message.marked })}
-              >
-                <Star
-                  className={message.marked ? 'size-4 fill-current' : 'size-4'}
-                  aria-hidden="true"
-                />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>
-              {message.marked ? t('reader.unmark') : t('reader.mark')}
-            </TooltipContent>
-          </Tooltip>
-        )}
-
-        <div className="flex-1" />
-
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button variant="ghost" size="icon" asChild>
-              <a href={messageRawUrl(message.id)} aria-label={t('reader.downloadOriginal')}>
-                <Download className="size-4" aria-hidden="true" />
-              </a>
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>{t('reader.downloadOriginal')}</TooltipContent>
-        </Tooltip>
-
-        {readOnly ? null : (
+        {message ? (
           <>
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
                   variant="ghost"
                   size="icon"
-                  aria-label={t('reader.archive')}
-                  onClick={() => archive.mutate()}
-                  disabled={archive.isPending}
+                  aria-label={t('reader.reply')}
+                  onClick={() => reply('reply')}
                 >
-                  <Archive className="size-4" aria-hidden="true" />
+                  <Reply className="size-4" aria-hidden="true" />
                 </Button>
               </TooltipTrigger>
-              <TooltipContent>{t('reader.archive')}</TooltipContent>
+              <TooltipContent>{t('reader.reply')}</TooltipContent>
             </Tooltip>
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
                   variant="ghost"
                   size="icon"
-                  aria-label={t('reader.delete')}
-                  onClick={() => setDeleteOpen(true)}
+                  aria-label={t('reader.forward')}
+                  onClick={() => reply('forward')}
                 >
-                  <Trash2 className="size-4" aria-hidden="true" />
+                  <ForwardIcon />
                 </Button>
               </TooltipTrigger>
-              <TooltipContent>{t('reader.delete')}</TooltipContent>
+              <TooltipContent>{t('reader.forward')}</TooltipContent>
             </Tooltip>
-          </>
-        )}
-      </div>
-
-      <ScrollArea containerClassName="flex max-h-[46%] shrink-0 flex-col" className="border-b px-4 py-4 md:px-6">
-        <h1 className="text-base font-semibold leading-snug md:text-lg">{message.subject}</h1>
-
-        <div className="mt-3 flex items-start gap-3">
-          <SenderAvatar
-            className="mt-0.5 size-9"
-            name={message.from?.name}
-            email={message.from?.email}
-            fallback={message.subject}
-          />
-          <div className="min-w-0 flex-1">
-            <p className="text-sm text-muted-foreground">
-              {formatAddress(message.from)}
-              {message.accountEmail ? ` · ${message.accountEmail}` : ''}
-            </p>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              {t('common.to')}: {formatAddressList(message.to, i18n.language) || t('common.none')}
-              {message.cc && message.cc.length > 0
-                ? ` · ${t('common.cc')}: ${formatAddressList(message.cc, i18n.language)}`
-                : null}
-            </p>
-          </div>
-          <div className="flex shrink-0 flex-col items-end gap-1">
-            <p className="whitespace-nowrap text-xs text-muted-foreground">
-              {formatDate(message.receivedAt ?? message.sentAt, i18n.language, undefined, {
-                dateStyle: 'medium',
-                timeStyle: 'short',
-              })}
-            </p>
-            <div className="flex flex-wrap items-center justify-end gap-1">
-              {message.marked ? (
-                <Badge variant="outline">
-                  <Star className="size-3 fill-current" aria-hidden="true" />
-                  {t('mail.markedIndicator')}
-                </Badge>
-              ) : null}
-              {message.preserved ? (
-                <Badge variant="secondary">{t('mail.preservedIndicator')}</Badge>
-              ) : null}
-              <Button
-                variant="ghost"
-                size="sm"
-                className="h-7 px-2 text-xs"
-                onClick={() => setDetailsOpen((open) => !open)}
-                aria-expanded={detailsOpen}
-              >
-                <Info className="size-3.5" aria-hidden="true" />
-                {detailsOpen ? t('reader.hideDetails') : t('reader.showDetails')}
-              </Button>
-            </div>
-          </div>
-        </div>
-
-        {detailsOpen ? (
-          <div className="mt-2 space-y-1.5 rounded-lg border bg-muted/30 p-3">
-            <DetailRow label={t('common.from')}>{formatAddress(message.from)}</DetailRow>
-            <DetailRow label={t('common.to')}>
-              {formatAddressList(message.to, i18n.language) || t('common.none')}
-            </DetailRow>
-            {message.bcc && message.bcc.length > 0 ? (
-              <DetailRow label={t('common.bcc')}>
-                {formatAddressList(message.bcc, i18n.language)}
-              </DetailRow>
-            ) : null}
-            {message.messageIdHeader ? (
-              <DetailRow label={t('reader.messageId')}>{message.messageIdHeader}</DetailRow>
-            ) : null}
-            {message.mailboxPath ? (
-              <DetailRow label={t('archive.originalMailbox')}>{message.mailboxPath}</DetailRow>
-            ) : null}
-            <DetailRow label={t('common.size')}>{formatBytes(message.size, i18n.language)}</DetailRow>
-          </div>
-        ) : null}
-
-        {message.preserved ? (
-          <p className="mt-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-            {t('reader.preserved')}
-          </p>
-        ) : null}
-
-        {attachments.length > 0 ? (
-          <div className="mt-3">
-            <p className="mb-1.5 text-xs font-medium text-muted-foreground">
-              {t('reader.attachmentsTitle')}
-            </p>
-            <ul className="flex flex-wrap gap-2">
-              {attachments.map((attachment) => (
-                <li key={attachment.id}>
-                  <a
-                    href={messageAttachmentUrl(message.id, attachment.id)}
-                    className="flex max-w-72 items-center gap-2 rounded-lg border bg-card px-2.5 py-1.5 text-xs hover:bg-accent"
-                    aria-label={t('reader.downloadAttachment', { name: attachment.filename })}
+            {canModify ? (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label={message.marked ? t('reader.unmark') : t('reader.mark')}
+                    aria-pressed={message.marked}
+                    onClick={() => update.mutate({ marked: !message.marked })}
                   >
-                    <Paperclip className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                    <span className="min-w-0 truncate">{attachment.filename}</span>
-                    <span className="shrink-0 text-muted-foreground">
-                      {formatBytes(attachment.size, i18n.language)}
-                    </span>
-                    <Download className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                  </a>
-                </li>
-              ))}
-            </ul>
-          </div>
+                    <Star
+                      className={message.marked ? 'size-4 fill-current' : 'size-4'}
+                      aria-hidden="true"
+                    />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {message.marked ? t('reader.unmark') : t('reader.mark')}
+                </TooltipContent>
+              </Tooltip>
+            ) : null}
+          </>
         ) : null}
-      </ScrollArea>
 
-      {frame.blockedRemoteImages > 0 && !allowRemoteImages ? (
-        <div className="flex flex-wrap items-center gap-2 border-b bg-muted/40 px-4 py-2 text-xs md:px-6">
-          <ImageOff className="size-3.5 text-muted-foreground" aria-hidden="true" />
-          <span className="text-muted-foreground">
-            {t('reader.remoteImagesBlockedCount', { count: frame.blockedRemoteImages })}
-          </span>
-          <Button
-            variant="outline"
-            size="sm"
-            className="ml-auto h-7 text-xs"
-            onClick={() => {
-              allowSenderImages(senderEmail);
-              setAllowed(true);
-              toast(t('reader.imagesAllowed'));
-            }}
-          >
-            {t('reader.loadRemoteImages')}
-          </Button>
-        </div>
-      ) : null}
+        <div className="flex-1" />
 
-      <div className="min-h-0 flex-1 p-3 pt-2 md:p-4 md:pt-2">
-        {body.isPending && !body.data ? (
-          <LoadingState label={t('reader.bodyLoading')} />
-        ) : !body.data ? (
-          <ErrorState
-            title={t('reader.bodyErrorTitle')}
-            error={body.error}
-            onRetry={() => void body.refetch()}
-          />
-        ) : (
-          <MailFrame
-            documentHtml={frame.documentHtml}
-            title={t('mail.readerPane')}
-            className="h-full w-full rounded-xl border bg-card"
-          />
-        )}
+        {message ? (
+          <>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button variant="ghost" size="icon" asChild>
+                  <a href={messageRawUrl(message.id)} aria-label={t('reader.downloadOriginal')}>
+                    <Download className="size-4" aria-hidden="true" />
+                  </a>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>{t('reader.downloadOriginal')}</TooltipContent>
+            </Tooltip>
+
+            {canModify ? (
+              <>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      aria-label={t('reader.archive')}
+                      onClick={() => archive.mutate()}
+                      disabled={archive.isPending}
+                    >
+                      <Archive className="size-4" aria-hidden="true" />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>{t('reader.archive')}</TooltipContent>
+                </Tooltip>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      aria-label={t('reader.delete')}
+                      onClick={() => setDeleteOpen(true)}
+                    >
+                      <Trash2 className="size-4" aria-hidden="true" />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>{t('reader.delete')}</TooltipContent>
+                </Tooltip>
+              </>
+            ) : null}
+          </>
+        ) : null}
       </div>
+
+      {conversationMessages ? (
+        <ScrollArea
+          containerClassName="flex min-h-0 flex-1 flex-col"
+          className="px-3 py-3 md:px-4"
+        >
+          <h1 className="px-1 pb-3 text-base font-semibold leading-snug md:text-lg">
+            {message?.subject ?? conversationMessages[0]?.subject}
+          </h1>
+          <div className="space-y-2 pb-4">
+            {conversationMessages.map((summary) => {
+              if (summary.id !== expandedId) {
+                return (
+                  <ConversationRow
+                    key={summary.id}
+                    summary={summary}
+                    onOpen={() => openMessage(summary.id)}
+                  />
+                );
+              }
+              if (!message) {
+                return (
+                  <div key={summary.id} className="rounded-xl border bg-card p-4">
+                    <LoadingState label={t('reader.loading')} />
+                  </div>
+                );
+              }
+              return (
+                <div key={summary.id} className="rounded-xl border bg-card">
+                  <div className="px-3 pt-3 md:px-4">
+                    <MessageHeader
+                      message={message}
+                      detailsOpen={detailsOpen}
+                      onToggleDetails={() => setDetailsOpen((open) => !open)}
+                    />
+                    <MessageAttachments messageId={message.id} attachments={attachments} />
+                  </div>
+                  {remoteBar}
+                  <div className="border-t p-2 md:p-3">
+                    {bodyPane('h-[26rem] max-h-[60vh] min-h-[16rem]')}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </ScrollArea>
+      ) : (
+        <>
+          <ScrollArea
+            containerClassName="flex max-h-[46%] shrink-0 flex-col"
+            className="border-b px-4 py-4 md:px-6"
+          >
+            <h1 className="text-base font-semibold leading-snug md:text-lg">{message?.subject}</h1>
+            <div className="mt-3">
+              {message ? (
+                <MessageHeader
+                  message={message}
+                  detailsOpen={detailsOpen}
+                  onToggleDetails={() => setDetailsOpen((open) => !open)}
+                />
+              ) : null}
+            </div>
+            {message ? <MessageAttachments messageId={message.id} attachments={attachments} /> : null}
+          </ScrollArea>
+
+          {remoteBar}
+
+          {bodyPane('min-h-0 flex-1 p-3 pt-2 md:p-4 md:pt-2')}
+        </>
+      )}
 
       <ConfirmDialog
         open={deleteOpen}

@@ -371,7 +371,70 @@ func (s *Server) GetThread(w http.ResponseWriter, r *http.Request, id openapiUUI
 		s.internal(w, r, err)
 		return
 	}
+	rows = s.dedupeThreadRows(r, rows)
 	writeJSON(w, http.StatusOK, map[string]any{"messages": s.mapMessages(r, rows)})
+}
+
+// dedupeThreadRows keeps one copy per dedupe key. A message synced into
+// several folders is the same physical mail, so only one card belongs in the
+// conversation. Sent and inbox copies win over archive and custom folders;
+// junk and trash copies are the last resort.
+func (s *Server) dedupeThreadRows(r *http.Request, rows []sqlcgen.Message) []sqlcgen.Message {
+	if len(rows) < 2 {
+		return rows
+	}
+	ranks := make(map[string]int)
+	roleRanks := make(map[uuid.UUID]int)
+	rankOf := func(mailboxID uuid.UUID) int {
+		if rank, ok := roleRanks[mailboxID]; ok {
+			return rank
+		}
+		role := ""
+		if mb, err := s.store.GetMailbox(r.Context(), mailboxID); err == nil {
+			role = string(mb.Role)
+		}
+		if rank, ok := ranks[role]; ok {
+			roleRanks[mailboxID] = rank
+			return rank
+		}
+		rank := 6
+		switch role {
+		case "sent":
+			rank = 0
+		case "inbox":
+			rank = 1
+		case "archive":
+			rank = 2
+		case "custom":
+			rank = 3
+		case "junk":
+			rank = 4
+		case "trash":
+			rank = 5
+		}
+		ranks[role] = rank
+		roleRanks[mailboxID] = rank
+		return rank
+	}
+
+	out := make([]sqlcgen.Message, 0, len(rows))
+	positions := make(map[string]int, len(rows))
+	for _, row := range rows {
+		key := row.DedupeKey
+		if key == "" {
+			out = append(out, row)
+			continue
+		}
+		if index, ok := positions[key]; ok {
+			if rankOf(row.MailboxID) < rankOf(out[index].MailboxID) {
+				out[index] = row
+			}
+			continue
+		}
+		positions[key] = len(out)
+		out = append(out, row)
+	}
+	return out
 }
 
 func (s *Server) mapMessages(r *http.Request, rows []sqlcgen.Message) []oapi.MessageSummary {

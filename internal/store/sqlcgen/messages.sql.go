@@ -170,7 +170,9 @@ func (q *Queries) DeleteMessagesByMailbox(ctx context.Context, mailboxID uuid.UU
 
 const findMessageByHeader = `-- name: FindMessageByHeader :one
 SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at FROM messages
-WHERE account_id = $1 AND lower(message_id_header) = lower($2) AND message_id_header <> ''
+WHERE account_id = $1
+  AND lower(trim(both '<>' from message_id_header)) = lower($2)
+  AND message_id_header <> ''
 ORDER BY received_at DESC LIMIT 1
 `
 
@@ -264,6 +266,188 @@ func (q *Queries) FindMessageByUID(ctx context.Context, arg FindMessageByUIDPara
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const findMessageReferencingHeader = `-- name: FindMessageReferencingHeader :one
+SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at FROM messages
+WHERE account_id = $1
+  AND message_id_header <> ''
+  AND (
+      lower(trim(both '<>' from in_reply_to)) = lower($2)
+      OR EXISTS (
+          SELECT 1 FROM unnest(references_list) AS ref
+          WHERE lower(trim(both '<>' from ref)) = lower($2)
+      )
+  )
+ORDER BY received_at DESC LIMIT 1
+`
+
+type FindMessageReferencingHeaderParams struct {
+	AccountID uuid.UUID `json:"account_id"`
+	MsgID     string    `json:"msg_id"`
+}
+
+func (q *Queries) FindMessageReferencingHeader(ctx context.Context, arg FindMessageReferencingHeaderParams) (Message, error) {
+	row := q.db.QueryRow(ctx, findMessageReferencingHeader, arg.AccountID, arg.MsgID)
+	var i Message
+	err := row.Scan(
+		&i.ID,
+		&i.AccountID,
+		&i.MailboxID,
+		&i.Uid,
+		&i.Pop3Uidl,
+		&i.Modseq,
+		&i.MessageIDHeader,
+		&i.ProviderMsgID,
+		&i.DedupeKey,
+		&i.InReplyTo,
+		&i.ReferencesList,
+		&i.ThreadID,
+		&i.Subject,
+		&i.FromAddr,
+		&i.ToAddrs,
+		&i.CcAddrs,
+		&i.BccAddrs,
+		&i.SentAt,
+		&i.ReceivedAt,
+		&i.Size,
+		&i.Flags,
+		&i.Keywords,
+		&i.LocalFlag,
+		&i.PreservedAt,
+		&i.Snippet,
+		&i.HasAttachments,
+		&i.RawSha256,
+		&i.BodyState,
+		&i.AttachmentsState,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const findMessageSharingReferences = `-- name: FindMessageSharingReferences :one
+SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at FROM messages
+WHERE account_id = $1
+  AND message_id_header <> ''
+  AND thread_id IS NOT NULL
+  AND (
+      lower(trim(both '<>' from in_reply_to)) = ANY($2::text[])
+      OR EXISTS (
+          SELECT 1 FROM unnest(references_list) AS ref
+          WHERE lower(trim(both '<>' from ref)) = ANY($2::text[])
+      )
+  )
+ORDER BY received_at DESC LIMIT 1
+`
+
+type FindMessageSharingReferencesParams struct {
+	AccountID uuid.UUID `json:"account_id"`
+	Ids       []string  `json:"ids"`
+}
+
+func (q *Queries) FindMessageSharingReferences(ctx context.Context, arg FindMessageSharingReferencesParams) (Message, error) {
+	row := q.db.QueryRow(ctx, findMessageSharingReferences, arg.AccountID, arg.Ids)
+	var i Message
+	err := row.Scan(
+		&i.ID,
+		&i.AccountID,
+		&i.MailboxID,
+		&i.Uid,
+		&i.Pop3Uidl,
+		&i.Modseq,
+		&i.MessageIDHeader,
+		&i.ProviderMsgID,
+		&i.DedupeKey,
+		&i.InReplyTo,
+		&i.ReferencesList,
+		&i.ThreadID,
+		&i.Subject,
+		&i.FromAddr,
+		&i.ToAddrs,
+		&i.CcAddrs,
+		&i.BccAddrs,
+		&i.SentAt,
+		&i.ReceivedAt,
+		&i.Size,
+		&i.Flags,
+		&i.Keywords,
+		&i.LocalFlag,
+		&i.PreservedAt,
+		&i.Snippet,
+		&i.HasAttachments,
+		&i.RawSha256,
+		&i.BodyState,
+		&i.AttachmentsState,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const findMessagesByHeaders = `-- name: FindMessagesByHeaders :many
+SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at FROM messages
+WHERE account_id = $1
+  AND message_id_header <> ''
+  AND lower(trim(both '<>' from message_id_header)) = ANY($2::text[])
+ORDER BY received_at DESC
+`
+
+type FindMessagesByHeadersParams struct {
+	AccountID uuid.UUID `json:"account_id"`
+	Ids       []string  `json:"ids"`
+}
+
+func (q *Queries) FindMessagesByHeaders(ctx context.Context, arg FindMessagesByHeadersParams) ([]Message, error) {
+	rows, err := q.db.Query(ctx, findMessagesByHeaders, arg.AccountID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Message
+	for rows.Next() {
+		var i Message
+		if err := rows.Scan(
+			&i.ID,
+			&i.AccountID,
+			&i.MailboxID,
+			&i.Uid,
+			&i.Pop3Uidl,
+			&i.Modseq,
+			&i.MessageIDHeader,
+			&i.ProviderMsgID,
+			&i.DedupeKey,
+			&i.InReplyTo,
+			&i.ReferencesList,
+			&i.ThreadID,
+			&i.Subject,
+			&i.FromAddr,
+			&i.ToAddrs,
+			&i.CcAddrs,
+			&i.BccAddrs,
+			&i.SentAt,
+			&i.ReceivedAt,
+			&i.Size,
+			&i.Flags,
+			&i.Keywords,
+			&i.LocalFlag,
+			&i.PreservedAt,
+			&i.Snippet,
+			&i.HasAttachments,
+			&i.RawSha256,
+			&i.BodyState,
+			&i.AttachmentsState,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const findMovedMessageByHeader = `-- name: FindMovedMessageByHeader :one
@@ -1528,6 +1712,53 @@ func (q *Queries) ListSearchableMessages(ctx context.Context) ([]Message, error)
 	return items, nil
 }
 
+const listThreadRebuildMessages = `-- name: ListThreadRebuildMessages :many
+SELECT id, account_id, thread_id, message_id_header, in_reply_to, references_list, subject, sent_at, received_at
+FROM messages ORDER BY account_id, received_at
+`
+
+type ListThreadRebuildMessagesRow struct {
+	ID              uuid.UUID  `json:"id"`
+	AccountID       uuid.UUID  `json:"account_id"`
+	ThreadID        *uuid.UUID `json:"thread_id"`
+	MessageIDHeader string     `json:"message_id_header"`
+	InReplyTo       string     `json:"in_reply_to"`
+	ReferencesList  []string   `json:"references_list"`
+	Subject         string     `json:"subject"`
+	SentAt          *time.Time `json:"sent_at"`
+	ReceivedAt      time.Time  `json:"received_at"`
+}
+
+func (q *Queries) ListThreadRebuildMessages(ctx context.Context) ([]ListThreadRebuildMessagesRow, error) {
+	rows, err := q.db.Query(ctx, listThreadRebuildMessages)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListThreadRebuildMessagesRow
+	for rows.Next() {
+		var i ListThreadRebuildMessagesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.AccountID,
+			&i.ThreadID,
+			&i.MessageIDHeader,
+			&i.InReplyTo,
+			&i.ReferencesList,
+			&i.Subject,
+			&i.SentAt,
+			&i.ReceivedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUnifiedMessages = `-- name: ListUnifiedMessages :many
 WITH ranked AS (
     SELECT m.id, m.account_id, m.mailbox_id, m.uid, m.pop3_uidl, m.modseq, m.message_id_header, m.provider_msg_id, m.dedupe_key, m.in_reply_to, m.references_list, m.thread_id, m.subject, m.from_addr, m.to_addrs, m.cc_addrs, m.bcc_addrs, m.sent_at, m.received_at, m.size, m.flags, m.keywords, m.local_flag, m.preserved_at, m.snippet, m.has_attachments, m.raw_sha256, m.body_state, m.attachments_state, m.created_at, m.updated_at, row_number() OVER (
@@ -1780,6 +2011,21 @@ type SetMessagesLocalFlagByDedupeParams struct {
 
 func (q *Queries) SetMessagesLocalFlagByDedupe(ctx context.Context, arg SetMessagesLocalFlagByDedupeParams) error {
 	_, err := q.db.Exec(ctx, setMessagesLocalFlagByDedupe, arg.AccountID, arg.DedupeKey, arg.LocalFlag)
+	return err
+}
+
+const setMessagesThread = `-- name: SetMessagesThread :exec
+UPDATE messages SET thread_id = $1, updated_at = now()
+WHERE id = ANY($2::uuid[])
+`
+
+type SetMessagesThreadParams struct {
+	ThreadID *uuid.UUID  `json:"thread_id"`
+	Ids      []uuid.UUID `json:"ids"`
+}
+
+func (q *Queries) SetMessagesThread(ctx context.Context, arg SetMessagesThreadParams) error {
+	_, err := q.db.Exec(ctx, setMessagesThread, arg.ThreadID, arg.Ids)
 	return err
 }
 

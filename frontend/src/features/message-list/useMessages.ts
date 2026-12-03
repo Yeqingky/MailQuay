@@ -4,6 +4,7 @@ import {
   fetchMessage,
   fetchMessageBody,
   fetchMessages,
+  fetchThread,
   messageKeys,
   type ListMessagesParams,
   type MessagePage,
@@ -40,6 +41,17 @@ export function useMessageDetail(id: string | null) {
       return fetchMessage(id);
     },
     enabled: Boolean(id),
+  });
+}
+
+export function useMessageThread(threadId: string | null) {
+  return useQuery({
+    queryKey: messageKeys.thread(threadId ?? ''),
+    queryFn: () => {
+      if (!threadId) throw new Error('No thread selected');
+      return fetchThread(threadId);
+    },
+    enabled: Boolean(threadId),
   });
 }
 

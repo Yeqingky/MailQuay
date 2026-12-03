@@ -129,6 +129,28 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 	} else if removed > 0 {
 		logger.Info("removed duplicate moved messages", "count", removed)
 	}
+	threadRebuildKey := "thread_rebuild_version"
+	const threadRebuildVersion = 1
+	needsThreadRebuild := true
+	if row, err := st.GetSetting(ctx, threadRebuildKey); err == nil {
+		var stored int
+		if err := json.Unmarshal(row.Value, &stored); err == nil && stored == threadRebuildVersion {
+			needsThreadRebuild = false
+		}
+	}
+	if needsThreadRebuild {
+		if rebuilt, err := messages.RebuildThreads(ctx); err != nil {
+			logger.Warn("rebuild message threads", "error", err)
+		} else {
+			raw, _ := json.Marshal(threadRebuildVersion)
+			if err := st.UpsertSetting(ctx, sqlcgen.UpsertSettingParams{Key: threadRebuildKey, Value: raw}); err != nil {
+				logger.Warn("store thread rebuild version", "error", err)
+			}
+			if rebuilt > 0 {
+				logger.Info("rebuilt message threads", "messages", rebuilt)
+			}
+		}
+	}
 	composeSvc := compose.NewService(st, accounts, settingsSvc, messages, blobs, hub, logger, pacer, sessions)
 	syncSvc := syncservice.NewService(st, cfg, logger, hub, blobs, accounts, mailboxes, messages, settingsSvc, pacer, sessions)
 

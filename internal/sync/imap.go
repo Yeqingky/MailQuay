@@ -409,7 +409,7 @@ func (s *Service) storeIMAPEnvelope(ctx context.Context, acct sqlcgen.Account, m
 	}
 	var inserted sqlcgen.Message
 	err := s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
-		threadID, err := s.resolveThreadQ(ctx, q, acct.ID, env.InReplyTo, env.References, env.Subject, received)
+		threadID, err := message.ResolveThread(ctx, q, acct.ID, env.InReplyTo, env.References, env.Subject, env.MessageID, received)
 		if err != nil {
 			return err
 		}
@@ -439,28 +439,6 @@ func (s *Service) storeIMAPEnvelope(ctx context.Context, acct sqlcgen.Account, m
 	}
 	s.maybePrefetch(acct, mb, inserted)
 	return nil
-}
-
-func (s *Service) resolveThreadQ(ctx context.Context, q *sqlcgen.Queries, accountID uuid.UUID, inReplyTo string, refs []string, subject string, received time.Time) (*uuid.UUID, error) {
-	candidate := message.NormalizeMessageID(inReplyTo)
-	if candidate == "" && len(refs) > 0 {
-		candidate = message.NormalizeMessageID(refs[len(refs)-1])
-	}
-	if candidate != "" {
-		parent, err := q.FindMessageByHeader(ctx, sqlcgen.FindMessageByHeaderParams{AccountID: accountID, Lower: candidate})
-		if err == nil && parent.ThreadID != nil {
-			return parent.ThreadID, nil
-		}
-	}
-	id := uuid.MustParse(platform.NewID())
-	_, err := q.UpsertThread(ctx, sqlcgen.UpsertThreadParams{
-		ID: id, AccountID: accountID, SubjectNorm: message.SubjectThreadKey(subject),
-		LastMessageAt: received, MessageCount: 0,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &id, nil
 }
 
 func (s *Service) maybePrefetch(acct sqlcgen.Account, mb sqlcgen.Mailbox, msg sqlcgen.Message) {

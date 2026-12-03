@@ -186,7 +186,7 @@ func (s *Service) importPOP3Message(ctx context.Context, client *pop3client.Clie
 	}
 	var inserted sqlcgen.Message
 	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
-		threadID, err := s.resolveThreadQ(ctx, q, acct.ID, parsed.InReplyTo, parsed.References, parsed.Subject, received)
+		threadID, err := message.ResolveThread(ctx, q, acct.ID, parsed.InReplyTo, parsed.References, parsed.Subject, parsed.MessageID, received)
 		if err != nil {
 			return err
 		}
