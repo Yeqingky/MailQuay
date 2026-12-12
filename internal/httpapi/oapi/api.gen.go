@@ -966,8 +966,10 @@ type SecurityInfo struct {
 
 // SendRequest defines model for SendRequest.
 type SendRequest struct {
-	DraftId     openapi_types.UUID `json:"draftId"`
-	ScheduledAt *time.Time         `json:"scheduledAt,omitempty"`
+	AccountId   *openapi_types.UUID `json:"accountId,omitempty"`
+	DraftId     openapi_types.UUID  `json:"draftId"`
+	Revision    *int                `json:"revision,omitempty"`
+	ScheduledAt *time.Time          `json:"scheduledAt,omitempty"`
 }
 
 // Settings defines model for Settings.

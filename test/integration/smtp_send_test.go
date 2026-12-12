@@ -294,6 +294,14 @@ func TestOutboxSendsSMTPAndMarksDraft(t *testing.T) {
 		if _, err := mailbox.NewService(st).EnsureMailbox(ctx, copyAcct.ID, "sent", "Sent", "Sent", false); err != nil {
 			t.Fatal(err)
 		}
+		switchDraft, err := composer.Create(ctx, compose.DraftInput{AccountID: acct.ID, Subject: "first"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		switched, err := composer.Update(ctx, switchDraft.ID, compose.DraftInput{AccountID: copyAcct.ID, Revision: switchDraft.Revision, Subject: "second", ReplyTo: "copy@example.com"})
+		if err != nil || switched.AccountID != copyAcct.ID {
+			t.Fatalf("change sender after autosave: %v", err)
+		}
 		for i := 1; i <= 2; i++ {
 			d, err := composer.Create(ctx, compose.DraftInput{AccountID: copyAcct.ID, To: []string{"bob@example.com"}, Subject: "copy", BodyText: "copy"})
 			if err != nil {

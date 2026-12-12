@@ -515,19 +515,20 @@ export function ComposeForm({
     }
     setSending(true);
     try {
-      const saved = await saver.flush();
+      let saved = await saver.flush();
       let id = saved?.id ?? draftIdRef.current;
       if (!id) {
         const payload = buildPayloadRef.current();
         if (!payload) throw new Error(t('compose.senderRequired'));
         const created = await createDraft(payload);
         id = created.id;
+        saved = created;
         draftIdRef.current = created.id;
         setDraftId(created.id);
         setRevision(created.revision);
         saver.prime(created);
       }
-      await sendMessage({ draftId: id, scheduledAt });
+      await sendMessage({ draftId: id, scheduledAt, accountId: sender.accountId, revision: saved?.revision });
       toast(scheduledAt ? t('compose.scheduledSuccess') : t('compose.sendSuccess'));
       channelRef.current?.postMessage({ type: 'draft-sent', draftId: id });
       saver.cancel();

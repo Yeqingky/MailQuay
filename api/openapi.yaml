@@ -1779,6 +1779,8 @@ components:
     SendRequest:
       type: object
       properties:
+        accountId: { type: string, format: uuid }
+        revision: { type: integer, minimum: 1 }
         draftId: { type: string, format: uuid }
         scheduledAt: { type: string, format: date-time }
       required: [draftId]

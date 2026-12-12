@@ -62,6 +62,8 @@ type DraftInput struct {
 
 // SendInput starts delivery for a draft.
 type SendInput struct {
+	AccountID   *uuid.UUID
+	Revision    *int
 	DraftID     uuid.UUID
 	ScheduledAt *time.Time
 }
@@ -219,7 +221,9 @@ func (s *Service) Update(ctx context.Context, id uuid.UUID, in DraftInput) (sqlc
 		in.Revision = current.Revision
 	}
 	if in.AccountID != current.AccountID {
-		return sqlcgen.Draft{}, errors.New("draft belongs to another account")
+		if err := s.validateAccount(ctx, in.AccountID); err != nil {
+			return sqlcgen.Draft{}, err
+		}
 	}
 	headers, err := encodeHeaders(in)
 	if err != nil {
@@ -230,10 +234,18 @@ func (s *Service) Update(ctx context.Context, id uuid.UUID, in DraftInput) (sqlc
 		return sqlcgen.Draft{}, err
 	}
 	contentHash := hashContent(in, attachments)
-	draft, err := s.store.UpdateDraft(ctx, sqlcgen.UpdateDraftParams{
-		ID:        id,
-		InReplyTo: in.InReplyTo, Headers: headers, BodyText: in.BodyText, BodyHtml: in.BodyHTML,
-		Attachments: attachments, ContentHash: contentHash, Revision: in.Revision,
+	var draft sqlcgen.Draft
+	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
+		if err := q.DeleteOutboxByDraft(ctx, id); err != nil {
+			return err
+		}
+		var updateErr error
+		draft, updateErr = q.UpdateDraft(ctx, sqlcgen.UpdateDraftParams{AccountID: in.AccountID,
+			ID:        id,
+			InReplyTo: in.InReplyTo, Headers: headers, BodyText: in.BodyText, BodyHtml: in.BodyHTML,
+			Attachments: attachments, ContentHash: contentHash, Revision: in.Revision,
+		})
+		return updateErr
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -241,7 +253,6 @@ func (s *Service) Update(ctx context.Context, id uuid.UUID, in DraftInput) (sqlc
 		}
 		return sqlcgen.Draft{}, fmt.Errorf("update draft: %w", err)
 	}
-	_ = s.store.DeleteOutboxByDraft(ctx, id)
 	return draft, nil
 }
 
@@ -259,7 +270,10 @@ func (s *Service) Send(ctx context.Context, in SendInput) (sqlcgen.Outbox, error
 	if err != nil {
 		return sqlcgen.Outbox{}, err
 	}
-	if draft.Status == "sent" {
+	if (in.AccountID != nil && draft.AccountID != *in.AccountID) || (in.Revision != nil && int(draft.Revision) != *in.Revision) {
+		return sqlcgen.Outbox{}, ErrRevisionConflict
+	}
+	if draft.Status == "sent" || draft.Status == "copy_failed" {
 		return sqlcgen.Outbox{}, fmt.Errorf("%w: draft was already sent", ErrInvalidDraft)
 	}
 	if err := s.validateAccount(ctx, draft.AccountID); err != nil {
@@ -284,15 +298,28 @@ func (s *Service) Send(ctx context.Context, in SendInput) (sqlcgen.Outbox, error
 		status = "scheduled"
 		next = t
 	}
-	outbox, err := s.store.CreateOutbox(ctx, sqlcgen.CreateOutboxParams{
-		ID: uuid.MustParse(platform.NewID()), AccountID: draft.AccountID,
-		DraftID: draft.ID, MessageIDHeader: messageID, Status: status,
-		ScheduledAt: scheduled, NextAttemptAt: next,
+	var outbox sqlcgen.Outbox
+	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
+		n, err := q.ReserveDraft(ctx, sqlcgen.ReserveDraftParams{ID: draft.ID, AccountID: draft.AccountID, Revision: draft.Revision})
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return ErrRevisionConflict
+		}
+		if err := q.DeleteOutboxByDraft(ctx, draft.ID); err != nil {
+			return err
+		}
+		outbox, err = q.CreateOutbox(ctx, sqlcgen.CreateOutboxParams{
+			ID: uuid.MustParse(platform.NewID()), AccountID: draft.AccountID,
+			DraftID: draft.ID, MessageIDHeader: messageID, Status: status,
+			ScheduledAt: scheduled, NextAttemptAt: next,
+		})
+		return err
 	})
 	if err != nil {
 		return sqlcgen.Outbox{}, fmt.Errorf("create outbox: %w", err)
 	}
-	_ = s.store.SetDraftStatus(ctx, sqlcgen.SetDraftStatusParams{ID: draft.ID, Status: "sending", LastError: ""})
 	s.publishOutbox(outbox)
 	if status == "pending" {
 		s.triggerWorker(outbox.ID)

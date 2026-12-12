@@ -1405,6 +1405,9 @@ export interface components {
         };
         SendRequest: {
             /** Format: uuid */
+            accountId?: string;
+            revision?: number;
+            /** Format: uuid */
             draftId: string;
             /** Format: date-time */
             scheduledAt?: string;

@@ -145,8 +145,12 @@ func (s *Server) SendMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := s.compose.Send(r.Context(), compose.SendInput{
-		DraftID: draftID, ScheduledAt: body.ScheduledAt,
+		DraftID: draftID, ScheduledAt: body.ScheduledAt, AccountID: body.AccountId, Revision: body.Revision,
 	})
+	if errors.Is(err, compose.ErrRevisionConflict) {
+		s.error(w, r, http.StatusConflict, "revision_conflict", "The draft changed in another window.")
+		return
+	}
 	if err != nil {
 		s.error(w, r, http.StatusBadRequest, "send_failed", s.safeMessage(r, err, "The message could not be queued.", compose.ErrInvalidDraft, compose.ErrNotFound))
 		return
