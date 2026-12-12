@@ -33,3 +33,6 @@ SELECT DISTINCT sha FROM (
     UNION SELECT sha256 FROM attachments WHERE sha256 <> ''
     UNION SELECT sha256 FROM uploaded_attachments
 ) refs;
+
+-- name: SetDecodedAttachmentSize :exec
+UPDATE attachments SET size=$2 WHERE id=$1 AND sha256='' AND size<>$2;

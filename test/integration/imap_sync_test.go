@@ -187,6 +187,11 @@ func TestIMAPInitialSyncAndBodyFetch(t *testing.T) {
 			if err != nil || !strings.HasPrefix(string(pdf), "%PDF") {
 				t.Fatalf("on demand attachment: %q %v", pdf, err)
 			}
+			updated, err := messages.Attachment(ctx, row.ID, att.ID)
+			if err != nil || updated.Size != int64(len(pdf)) || updated.Sha256 != "" {
+				t.Fatalf("downloaded attachment size=%d want=%d err=%v", updated.Size, len(pdf), err)
+			}
+
 		}
 		original, err := messages.Raw(ctx, row.ID)
 		if err != nil || string(original) != string(raw2) {

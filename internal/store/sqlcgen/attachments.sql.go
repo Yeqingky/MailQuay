@@ -181,3 +181,17 @@ func (q *Queries) ListReferencedBlobs(ctx context.Context) ([]string, error) {
 	}
 	return items, nil
 }
+
+const setDecodedAttachmentSize = `-- name: SetDecodedAttachmentSize :exec
+UPDATE attachments SET size=$2 WHERE id=$1 AND sha256='' AND size<>$2
+`
+
+type SetDecodedAttachmentSizeParams struct {
+	ID   uuid.UUID `json:"id"`
+	Size int64     `json:"size"`
+}
+
+func (q *Queries) SetDecodedAttachmentSize(ctx context.Context, arg SetDecodedAttachmentSizeParams) error {
+	_, err := q.db.Exec(ctx, setDecodedAttachmentSize, arg.ID, arg.Size)
+	return err
+}

@@ -84,8 +84,13 @@ func (s *Service) AttachmentBytes(ctx context.Context, msg sqlcgen.Message, att 
 	}
 	for _, candidate := range parsed.Attachments {
 		if candidate.PartPath == path {
-			if len(candidate.Data) == 0 {
+			if len(candidate.Data) == 0 && candidate.Size > 0 {
 				return nil, errors.New("attachment content unavailable")
+			}
+			if candidate.Size != att.Size {
+				if err := s.store.SetDecodedAttachmentSize(ctx, sqlcgen.SetDecodedAttachmentSizeParams{ID: att.ID, Size: candidate.Size}); err != nil {
+					s.logger.Warn("update decoded attachment size", "attachment", att.ID, "error", err)
+				}
 			}
 			return candidate.Data, nil
 		}
