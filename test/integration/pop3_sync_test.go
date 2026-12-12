@@ -268,6 +268,28 @@ func TestPOP3InitialSync(t *testing.T) {
 		t.Fatalf("after second POP3 sync count = %d", count)
 	}
 
+	if _, err := st.Pool().Exec(ctx, `DELETE FROM search_jobs; UPDATE accounts SET download_scope='headers', sync_enabled=false`); err != nil {
+		t.Fatal(err)
+	}
+	syncer.ReconcileScope(ctx, acct.ID)
+	if err := syncer.SyncNow(ctx, acct.ID); err != nil {
+		t.Fatal(err)
+	}
+	var cleared, reindexed, parts int
+	if err := st.Pool().QueryRow(ctx, `SELECT count(*) FILTER(WHERE body_state='missing' AND snippet='' AND raw_sha256='' AND body_sha256=''),(SELECT count(*) FROM search_jobs),(SELECT count(*) FROM attachments WHERE sha256='') FROM messages`).Scan(&cleared, &reindexed, &parts); err != nil || cleared != 2 || reindexed != 2 || parts != 2 {
+		t.Fatalf("headers cleared=%d index jobs=%d metadata=%d err=%v", cleared, reindexed, parts, err)
+	}
+	if _, err := st.Pool().Exec(ctx, `UPDATE accounts SET download_scope='full_with_attachments',sync_enabled=true`); err != nil {
+		t.Fatal(err)
+	}
+	syncer.ReconcileScope(ctx, acct.ID)
+	if err := syncer.SyncNow(ctx, acct.ID); err != nil {
+		t.Fatal(err)
+	}
+	var refill int
+	if err := st.Pool().QueryRow(ctx, `SELECT count(*) FROM body_jobs`).Scan(&refill); err != nil || refill != 2 {
+		t.Fatalf("POP3 requeued=%d err=%v", refill, err)
+	}
 	// The server retains a local-only deletion across subsequent polls.
 	for _, stage := range []string{"trash", "permanent"} {
 		if err := messages.Delete(ctx, rows[0].ID); err != nil {

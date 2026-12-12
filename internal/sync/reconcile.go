@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/Yeqingky/MailQuay/internal/platform"
 	"github.com/Yeqingky/MailQuay/internal/store/sqlcgen"
 )
 
@@ -13,75 +15,81 @@ func (s *Service) runScopeReconcile(ctx context.Context, acct sqlcgen.Account) {
 	task, err := s.store.GetActiveTask(ctx, sqlcgen.GetActiveTaskParams{Type: "scope_reconcile", AccountID: &acct.ID})
 	if err != nil {
 		if !errors.Is(err, pgx.ErrNoRows) {
-			s.logger.Debug("load reconcile task", "account", acct.ID, "error", err)
+			s.logger.Warn("load reconcile task", "account", acct.ID, "error", err)
 		}
 		return
 	}
-	if acct.ReceiveProtocol == "imap" {
-		if err := s.store.ResetMailboxCheckpoints(ctx, acct.ID); err != nil {
-			s.logger.Warn("reset sync range", "error", err)
-			return
+	// A task can survive a restart, when the in-memory task map is empty.
+	s.mu.Lock()
+	s.taskIDs[s.taskKey(task.Type, &acct.ID)] = task.ID
+	s.mu.Unlock()
+	if err := s.reconcileCache(ctx, acct); err != nil {
+		s.logger.Warn("reconcile cache", "account", acct.ID, "error", err)
+		if ctx.Err() == nil {
+			s.failTaskForAccount(ctx, task.Type, acct.ID, errors.New("could not reconcile cached messages"))
 		}
+		return
 	}
-	rows, _ := s.store.ListMessageViewsForAccount(ctx, acct.ID)
-	total := int32(len(rows))
-	done := int32(0)
-	if acct.InitialSyncCutoffAt != nil {
-		cutoff := acct.InitialSyncCutoffAt.UTC()
-		old, err := s.store.ListMessagesOlderThan(ctx, sqlcgen.ListMessagesOlderThanParams{AccountID: acct.ID, ReceivedAt: cutoff})
-		if err == nil {
-			for _, msg := range old {
-				if msg.LocalFlag || msg.PreservedAt != nil {
-					continue
-				}
-				s.enqueueSearch(ctx, msg.ID, "delete")
-				if err := s.store.DeleteMessage(ctx, msg.ID); err != nil {
-					s.logger.Debug("drop out-of-range message", "message", msg.ID, "error", err)
-				}
-				done++
+	s.completeTask(ctx, task.Type, &acct.ID)
+}
+
+func (s *Service) reconcileCache(ctx context.Context, acct sqlcgen.Account) error {
+	err := s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
+		if acct.ReceiveProtocol == "imap" {
+			if err := q.ResetMailboxCheckpoints(ctx, acct.ID); err != nil {
+				return err
 			}
 		}
+		if acct.InitialSyncCutoffAt != nil {
+			ids, err := q.DeleteOutOfRangeMessages(ctx, sqlcgen.DeleteOutOfRangeMessagesParams{AccountID: acct.ID, ReceivedAt: *acct.InitialSyncCutoffAt})
+			if err != nil {
+				return err
+			}
+			if err := queueScopeIndex(ctx, q, ids, "delete"); err != nil {
+				return err
+			}
+		}
+		if acct.DownloadScope != "headers" {
+			return nil
+		}
+		ids, err := q.ClearMessageBodyCache(ctx, acct.ID)
+		if err != nil {
+			return err
+		}
+		if err := q.ClearAttachmentPayloads(ctx, ids); err != nil {
+			return err
+		}
+		return queueScopeIndex(ctx, q, ids, "index")
+	})
+	if err != nil || acct.DownloadScope == "headers" {
+		return err
 	}
-	switch acct.DownloadScope {
-	case "headers":
-		if err := s.store.ClearMessageBodyCache(ctx, sqlcgen.ClearMessageBodyCacheParams{AccountID: acct.ID}); err != nil {
-			s.logger.Debug("clear body cache", "account", acct.ID, "error", err)
-		}
-		if err := s.store.DeleteAttachmentsForAccount(ctx, sqlcgen.DeleteAttachmentsForAccountParams{
-			AccountID: acct.ID, KeepInline: false,
-		}); err != nil {
-			s.logger.Debug("clear attachments", "account", acct.ID, "error", err)
-		}
-	case "full_no_attachments":
+	if acct.DownloadScope == "full_no_attachments" {
 		ids, err := s.store.ListBodiesToTrim(ctx, acct.ID)
 		if err != nil {
-			s.failTaskForAccount(ctx, "scope_reconcile", acct.ID, err)
-			return
+			return err
 		}
-		for _, id := range ids {
+		for i, id := range ids {
 			if err := s.trimCachedBody(ctx, acct, id); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				s.logger.Warn("trim cached body", "message", id, "error", err)
-				s.failTaskForAccount(ctx, "scope_reconcile", acct.ID, errors.New("could not trim cached attachments"))
-				return
+				return err
+			}
+			if (i+1)%100 == 0 || i+1 == len(ids) {
+				s.updateTask(ctx, "scope_reconcile", &acct.ID, int32(i+1), int32(len(ids)), "trimming cached attachments")
 			}
 		}
 	}
-	if acct.ReceiveProtocol == "imap" && acct.DownloadScope != "headers" {
-		if err := s.store.RequeueAccountBodies(ctx, sqlcgen.RequeueAccountBodiesParams{AccountID: acct.ID, IncludeAttachments: acct.DownloadScope == "full_with_attachments"}); err != nil {
-			s.logger.Warn("requeue bodies", "error", err)
-			return
+	if err := s.store.RequeueAccountBodies(ctx, sqlcgen.RequeueAccountBodiesParams{AccountID: acct.ID, IncludeAttachments: acct.DownloadScope == "full_with_attachments"}); err != nil {
+		return err
+	}
+	s.wakeBodies()
+	return nil
+}
+
+func queueScopeIndex(ctx context.Context, q *sqlcgen.Queries, ids []uuid.UUID, op string) error {
+	for _, id := range ids {
+		if _, err := q.EnqueueSearchJob(ctx, sqlcgen.EnqueueSearchJobParams{ID: uuid.MustParse(platform.NewID()), MessageID: id, Op: op}); err != nil {
+			return err
 		}
-		s.wakeBodies()
 	}
-	if total == 0 {
-		total = done
-	}
-	_ = s.store.UpdateTaskProgress(ctx, sqlcgen.UpdateTaskProgressParams{
-		ID: task.ID, Done: total, Total: total, Message: "scope reconciled",
-	})
-	_ = s.store.CompleteTask(ctx, task.ID)
-	s.hub.Publish("task.updated", map[string]any{
-		"taskId": task.ID.String(), "type": "scope_reconcile", "status": "completed", "done": total, "total": total,
-	})
-	s.hub.Publish("task.removed", map[string]any{"taskId": task.ID.String()})
+	return nil
 }

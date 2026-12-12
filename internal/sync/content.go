@@ -171,6 +171,18 @@ func (s *Service) cacheRaw(ctx context.Context, acct sqlcgen.Account, msg sqlcge
 		return err
 	}
 	return s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
+		// An account edit or a mark change can supersede an in-flight download.
+		current, err := q.LockMessage(ctx, msg.ID)
+		if err != nil {
+			return err
+		}
+		active, err := q.GetAccount(ctx, msg.AccountID)
+		if err != nil {
+			return err
+		}
+		if active.DeletedAt != nil || active.DownloadScope != acct.DownloadScope || current.LocalFlag != msg.LocalFlag || current.PreservedAt != nil {
+			return nil
+		}
 		if sizes != nil {
 			n, err := q.SetPartialBody(ctx, sqlcgen.SetPartialBodyParams{ID: msg.ID, BodySha256: sha, ExpectedRaw: msg.RawSha256})
 			if err != nil || n == 0 {
@@ -207,7 +219,7 @@ func (s *Service) cacheRaw(ctx context.Context, acct sqlcgen.Account, msg sqlcge
 				}
 			}
 		}
-		_, err := q.EnqueueSearchJob(ctx, sqlcgen.EnqueueSearchJobParams{ID: uuid.MustParse(platform.NewID()), MessageID: msg.ID, Op: "index"})
+		_, err = q.EnqueueSearchJob(ctx, sqlcgen.EnqueueSearchJobParams{ID: uuid.MustParse(platform.NewID()), MessageID: msg.ID, Op: "index"})
 		return err
 	})
 }

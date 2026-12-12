@@ -11,33 +11,21 @@ import (
 	"github.com/google/uuid"
 )
 
+const clearAttachmentPayloads = `-- name: ClearAttachmentPayloads :exec
+UPDATE attachments SET sha256='' WHERE message_id=ANY($1::uuid[]) AND sha256<>''
+`
+
+func (q *Queries) ClearAttachmentPayloads(ctx context.Context, ids []uuid.UUID) error {
+	_, err := q.db.Exec(ctx, clearAttachmentPayloads, ids)
+	return err
+}
+
 const deleteAttachmentsByMessage = `-- name: DeleteAttachmentsByMessage :exec
 DELETE FROM attachments WHERE message_id = $1
 `
 
 func (q *Queries) DeleteAttachmentsByMessage(ctx context.Context, messageID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, deleteAttachmentsByMessage, messageID)
-	return err
-}
-
-const deleteAttachmentsForAccount = `-- name: DeleteAttachmentsForAccount :exec
-DELETE FROM attachments
-WHERE message_id IN (
-    SELECT id FROM messages WHERE account_id = $1 AND NOT local_flag AND preserved_at IS NULL
-)
-AND (
-    NOT $2::boolean
-    OR (disposition <> 'inline' AND content_id = '')
-)
-`
-
-type DeleteAttachmentsForAccountParams struct {
-	AccountID  uuid.UUID `json:"account_id"`
-	KeepInline bool      `json:"keep_inline"`
-}
-
-func (q *Queries) DeleteAttachmentsForAccount(ctx context.Context, arg DeleteAttachmentsForAccountParams) error {
-	_, err := q.db.Exec(ctx, deleteAttachmentsForAccount, arg.AccountID, arg.KeepInline)
 	return err
 }
 

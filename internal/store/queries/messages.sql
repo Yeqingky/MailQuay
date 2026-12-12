@@ -213,12 +213,6 @@ WHERE account_id = sqlc.arg(account_id)
   )
 ORDER BY received_at DESC LIMIT 1;
 
--- name: ListMessageViewsForAccount :many
-SELECT m.*, mb.role AS mailbox_role, mb.path AS mailbox_path
-FROM messages m JOIN mailboxes mb ON mb.id = m.mailbox_id
-WHERE m.account_id = $1
-ORDER BY m.received_at DESC;
-
 -- name: ListAllMessages :many
 SELECT * FROM messages ORDER BY received_at;
 
@@ -295,19 +289,23 @@ SELECT uidl FROM pop3_deleted_uidls WHERE account_id=$1;
 -- name: ForgetPOP3Deletions :exec
 DELETE FROM pop3_deleted_uidls WHERE account_id=$1 AND uidl=ANY(sqlc.arg(uidls)::text[]);
 
--- name: ClearMessageBodyCache :exec
-UPDATE messages SET raw_sha256 = '', body_sha256 = '', body_state = 'missing', attachments_state = 'missing', updated_at = now()
-WHERE account_id = sqlc.arg(account_id) AND NOT local_flag AND preserved_at IS NULL
-  AND (sqlc.narg(mailbox_id)::uuid IS NULL OR mailbox_id = sqlc.narg(mailbox_id)::uuid);
+-- name: ClearMessageBodyCache :many
+UPDATE messages m SET raw_sha256='',body_sha256='',snippet='',body_state='missing',attachments_state='missing',updated_at=now()
+FROM mailboxes mb WHERE m.mailbox_id=mb.id AND m.account_id=$1 AND NOT mb.local_only
+  AND NOT m.local_flag AND m.preserved_at IS NULL
+  AND (m.body_state<>'missing' OR m.snippet<>'' OR m.raw_sha256<>'' OR m.body_sha256<>'' OR m.attachments_state<>'missing')
+RETURNING m.id;
 
 -- name: ListBodiesToTrim :many
 SELECT m.id FROM messages m JOIN mailboxes mb ON m.mailbox_id=mb.id
 WHERE m.account_id=$1 AND NOT m.local_flag AND m.preserved_at IS NULL AND NOT mb.local_only
   AND m.raw_sha256<>'' AND m.has_attachments;
 
--- name: ListMessagesOlderThan :many
-SELECT * FROM messages
-WHERE account_id = $1 AND received_at < $2 AND NOT local_flag AND preserved_at IS NULL;
+-- name: DeleteOutOfRangeMessages :many
+DELETE FROM messages m USING mailboxes mb
+WHERE m.mailbox_id=mb.id AND m.account_id=$1 AND m.received_at<$2
+  AND NOT m.local_flag AND m.preserved_at IS NULL AND NOT mb.local_only
+RETURNING m.id;
 
 -- name: ListMessagesByRole :many
 WITH ranked AS (

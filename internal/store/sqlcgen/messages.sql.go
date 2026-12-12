@@ -44,20 +44,32 @@ func (q *Queries) ApplyRemoteFlags(ctx context.Context, arg ApplyRemoteFlagsPara
 	return err
 }
 
-const clearMessageBodyCache = `-- name: ClearMessageBodyCache :exec
-UPDATE messages SET raw_sha256 = '', body_sha256 = '', body_state = 'missing', attachments_state = 'missing', updated_at = now()
-WHERE account_id = $1 AND NOT local_flag AND preserved_at IS NULL
-  AND ($2::uuid IS NULL OR mailbox_id = $2::uuid)
+const clearMessageBodyCache = `-- name: ClearMessageBodyCache :many
+UPDATE messages m SET raw_sha256='',body_sha256='',snippet='',body_state='missing',attachments_state='missing',updated_at=now()
+FROM mailboxes mb WHERE m.mailbox_id=mb.id AND m.account_id=$1 AND NOT mb.local_only
+  AND NOT m.local_flag AND m.preserved_at IS NULL
+  AND (m.body_state<>'missing' OR m.snippet<>'' OR m.raw_sha256<>'' OR m.body_sha256<>'' OR m.attachments_state<>'missing')
+RETURNING m.id
 `
 
-type ClearMessageBodyCacheParams struct {
-	AccountID uuid.UUID  `json:"account_id"`
-	MailboxID *uuid.UUID `json:"mailbox_id"`
-}
-
-func (q *Queries) ClearMessageBodyCache(ctx context.Context, arg ClearMessageBodyCacheParams) error {
-	_, err := q.db.Exec(ctx, clearMessageBodyCache, arg.AccountID, arg.MailboxID)
-	return err
+func (q *Queries) ClearMessageBodyCache(ctx context.Context, accountID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, clearMessageBodyCache, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const countByMailboxRole = `-- name: CountByMailboxRole :one
@@ -180,6 +192,38 @@ DELETE FROM messages WHERE mailbox_id = $1 AND NOT local_flag AND preserved_at I
 
 func (q *Queries) DeleteMessagesByMailbox(ctx context.Context, mailboxID uuid.UUID) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, deleteMessagesByMailbox, mailboxID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const deleteOutOfRangeMessages = `-- name: DeleteOutOfRangeMessages :many
+DELETE FROM messages m USING mailboxes mb
+WHERE m.mailbox_id=mb.id AND m.account_id=$1 AND m.received_at<$2
+  AND NOT m.local_flag AND m.preserved_at IS NULL AND NOT mb.local_only
+RETURNING m.id
+`
+
+type DeleteOutOfRangeMessagesParams struct {
+	AccountID  uuid.UUID `json:"account_id"`
+	ReceivedAt time.Time `json:"received_at"`
+}
+
+func (q *Queries) DeleteOutOfRangeMessages(ctx context.Context, arg DeleteOutOfRangeMessagesParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, deleteOutOfRangeMessages, arg.AccountID, arg.ReceivedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -1147,105 +1191,6 @@ func (q *Queries) ListMarkedForAccount(ctx context.Context, accountID uuid.UUID)
 	return items, nil
 }
 
-const listMessageViewsForAccount = `-- name: ListMessageViewsForAccount :many
-SELECT m.id, m.account_id, m.mailbox_id, m.uid, m.pop3_uidl, m.modseq, m.message_id_header, m.provider_msg_id, m.dedupe_key, m.in_reply_to, m.references_list, m.thread_id, m.subject, m.from_addr, m.to_addrs, m.cc_addrs, m.bcc_addrs, m.sent_at, m.received_at, m.size, m.flags, m.keywords, m.local_flag, m.preserved_at, m.snippet, m.has_attachments, m.raw_sha256, m.body_state, m.attachments_state, m.created_at, m.updated_at, m.body_sha256, mb.role AS mailbox_role, mb.path AS mailbox_path
-FROM messages m JOIN mailboxes mb ON mb.id = m.mailbox_id
-WHERE m.account_id = $1
-ORDER BY m.received_at DESC
-`
-
-type ListMessageViewsForAccountRow struct {
-	ID               uuid.UUID       `json:"id"`
-	AccountID        uuid.UUID       `json:"account_id"`
-	MailboxID        uuid.UUID       `json:"mailbox_id"`
-	Uid              *int64          `json:"uid"`
-	Pop3Uidl         *string         `json:"pop3_uidl"`
-	Modseq           *int64          `json:"modseq"`
-	MessageIDHeader  string          `json:"message_id_header"`
-	ProviderMsgID    string          `json:"provider_msg_id"`
-	DedupeKey        string          `json:"dedupe_key"`
-	InReplyTo        string          `json:"in_reply_to"`
-	ReferencesList   []string        `json:"references_list"`
-	ThreadID         *uuid.UUID      `json:"thread_id"`
-	Subject          string          `json:"subject"`
-	FromAddr         []byte          `json:"from_addr"`
-	ToAddrs          json.RawMessage `json:"to_addrs"`
-	CcAddrs          json.RawMessage `json:"cc_addrs"`
-	BccAddrs         json.RawMessage `json:"bcc_addrs"`
-	SentAt           *time.Time      `json:"sent_at"`
-	ReceivedAt       time.Time       `json:"received_at"`
-	Size             int64           `json:"size"`
-	Flags            []string        `json:"flags"`
-	Keywords         []string        `json:"keywords"`
-	LocalFlag        bool            `json:"local_flag"`
-	PreservedAt      *time.Time      `json:"preserved_at"`
-	Snippet          string          `json:"snippet"`
-	HasAttachments   bool            `json:"has_attachments"`
-	RawSha256        string          `json:"raw_sha256"`
-	BodyState        string          `json:"body_state"`
-	AttachmentsState string          `json:"attachments_state"`
-	CreatedAt        time.Time       `json:"created_at"`
-	UpdatedAt        time.Time       `json:"updated_at"`
-	BodySha256       string          `json:"body_sha256"`
-	MailboxRole      string          `json:"mailbox_role"`
-	MailboxPath      string          `json:"mailbox_path"`
-}
-
-func (q *Queries) ListMessageViewsForAccount(ctx context.Context, accountID uuid.UUID) ([]ListMessageViewsForAccountRow, error) {
-	rows, err := q.db.Query(ctx, listMessageViewsForAccount, accountID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListMessageViewsForAccountRow
-	for rows.Next() {
-		var i ListMessageViewsForAccountRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.AccountID,
-			&i.MailboxID,
-			&i.Uid,
-			&i.Pop3Uidl,
-			&i.Modseq,
-			&i.MessageIDHeader,
-			&i.ProviderMsgID,
-			&i.DedupeKey,
-			&i.InReplyTo,
-			&i.ReferencesList,
-			&i.ThreadID,
-			&i.Subject,
-			&i.FromAddr,
-			&i.ToAddrs,
-			&i.CcAddrs,
-			&i.BccAddrs,
-			&i.SentAt,
-			&i.ReceivedAt,
-			&i.Size,
-			&i.Flags,
-			&i.Keywords,
-			&i.LocalFlag,
-			&i.PreservedAt,
-			&i.Snippet,
-			&i.HasAttachments,
-			&i.RawSha256,
-			&i.BodyState,
-			&i.AttachmentsState,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.BodySha256,
-			&i.MailboxRole,
-			&i.MailboxPath,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listMessagesByIDs = `-- name: ListMessagesByIDs :many
 SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at, body_sha256 FROM messages WHERE id = ANY($1::uuid[])
 `
@@ -1508,69 +1453,6 @@ func (q *Queries) ListMessagesForCleanup(ctx context.Context, accountID uuid.UUI
 	for rows.Next() {
 		var i ListMessagesForCleanupRow
 		if err := rows.Scan(&i.ID, &i.LocalFlag); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listMessagesOlderThan = `-- name: ListMessagesOlderThan :many
-SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at, body_sha256 FROM messages
-WHERE account_id = $1 AND received_at < $2 AND NOT local_flag AND preserved_at IS NULL
-`
-
-type ListMessagesOlderThanParams struct {
-	AccountID  uuid.UUID `json:"account_id"`
-	ReceivedAt time.Time `json:"received_at"`
-}
-
-func (q *Queries) ListMessagesOlderThan(ctx context.Context, arg ListMessagesOlderThanParams) ([]Message, error) {
-	rows, err := q.db.Query(ctx, listMessagesOlderThan, arg.AccountID, arg.ReceivedAt)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []Message
-	for rows.Next() {
-		var i Message
-		if err := rows.Scan(
-			&i.ID,
-			&i.AccountID,
-			&i.MailboxID,
-			&i.Uid,
-			&i.Pop3Uidl,
-			&i.Modseq,
-			&i.MessageIDHeader,
-			&i.ProviderMsgID,
-			&i.DedupeKey,
-			&i.InReplyTo,
-			&i.ReferencesList,
-			&i.ThreadID,
-			&i.Subject,
-			&i.FromAddr,
-			&i.ToAddrs,
-			&i.CcAddrs,
-			&i.BccAddrs,
-			&i.SentAt,
-			&i.ReceivedAt,
-			&i.Size,
-			&i.Flags,
-			&i.Keywords,
-			&i.LocalFlag,
-			&i.PreservedAt,
-			&i.Snippet,
-			&i.HasAttachments,
-			&i.RawSha256,
-			&i.BodyState,
-			&i.AttachmentsState,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.BodySha256,
-		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

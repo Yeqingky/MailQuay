@@ -14,15 +14,8 @@ SELECT * FROM attachments WHERE message_id = $1 AND id = $2;
 -- name: DeleteAttachmentsByMessage :exec
 DELETE FROM attachments WHERE message_id = $1;
 
--- name: DeleteAttachmentsForAccount :exec
-DELETE FROM attachments
-WHERE message_id IN (
-    SELECT id FROM messages WHERE account_id = sqlc.arg(account_id) AND NOT local_flag AND preserved_at IS NULL
-)
-AND (
-    NOT sqlc.arg(keep_inline)::boolean
-    OR (disposition <> 'inline' AND content_id = '')
-);
+-- name: ClearAttachmentPayloads :exec
+UPDATE attachments SET sha256='' WHERE message_id=ANY(sqlc.arg(ids)::uuid[]) AND sha256<>'';
 
 -- name: ListReferencedBlobs :many
 SELECT DISTINCT sha FROM (

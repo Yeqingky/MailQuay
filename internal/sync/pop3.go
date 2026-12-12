@@ -179,6 +179,9 @@ func (s *Service) importPOP3Message(ctx context.Context, client *pop3client.Clie
 	if err != nil {
 		parsed = &mime.Parsed{Subject: "(unparsed message)"}
 	}
+	if acct.InitialSyncCutoffAt != nil && !parsed.SentAt.IsZero() && parsed.SentAt.Before(*acct.InitialSyncCutoffAt) {
+		return nil
+	}
 	if acct.DownloadScope == "headers" {
 		parsed.Text, parsed.HTML = "", ""
 		parsed.Attachments = nil

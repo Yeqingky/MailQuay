@@ -617,7 +617,11 @@ func (s *Service) runSyncRequest(ctx context.Context, req syncRequest) error {
 	if err != nil {
 		return fmt.Errorf("load account: %w", err)
 	}
-	if acct.DeletedAt != nil || !acct.SyncEnabled {
+	if acct.DeletedAt != nil {
+		return nil
+	}
+	s.runScopeReconcile(ctx, acct)
+	if !acct.SyncEnabled {
 		return nil
 	}
 	host := accountSyncAddress(acct)
@@ -639,7 +643,6 @@ func (s *Service) runSyncRequest(ctx context.Context, req syncRequest) error {
 		s.setAccountError(ctx, acct.ID, err)
 		return err
 	}
-	s.runScopeReconcile(ctx, acct)
 	var syncErr error
 	switch acct.ReceiveProtocol {
 	case "imap":
@@ -845,14 +848,6 @@ func taskPayload(task sqlcgen.Task) map[string]any {
 		payload["error"] = task.Error
 	}
 	return payload
-}
-
-func (s *Service) enqueueSearch(ctx context.Context, messageID uuid.UUID, op string) {
-	if _, err := s.store.EnqueueSearchJob(ctx, sqlcgen.EnqueueSearchJobParams{
-		ID: uuid.MustParse(platform.NewID()), MessageID: messageID, Op: op,
-	}); err != nil {
-		s.logger.Warn("enqueue search job", "message", messageID, "error", err)
-	}
 }
 
 func encodePayload(v any) json.RawMessage {

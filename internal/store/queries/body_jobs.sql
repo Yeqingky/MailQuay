@@ -6,9 +6,10 @@ ON CONFLICT DO NOTHING;
 
 -- name: RequeueAccountBodies :exec
 INSERT INTO body_jobs(message_id,account_id)
-SELECT id,account_id FROM messages WHERE messages.account_id=$1 AND uid IS NOT NULL
+SELECT m.id,m.account_id FROM messages m JOIN mailboxes mb ON m.mailbox_id=mb.id
+WHERE m.account_id=$1 AND NOT mb.local_only AND m.preserved_at IS NULL AND (m.uid IS NOT NULL OR m.pop3_uidl IS NOT NULL)
  AND (body_state='missing' OR (sqlc.arg(include_attachments)::boolean AND attachments_state='missing'))
-ON CONFLICT DO NOTHING;
+ON CONFLICT (message_id) DO UPDATE SET available_at=now(), attempts=body_jobs.attempts+1;
 
 -- name: ClaimBody :one
 UPDATE body_jobs SET available_at=now()+interval '3 minutes', attempts=attempts+1
