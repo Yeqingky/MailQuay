@@ -12,6 +12,25 @@ import (
 	"github.com/google/uuid"
 )
 
+const advanceSubmission = `-- name: AdvanceSubmission :execrows
+UPDATE outbox SET submission=$3, lease_until=now()+interval '6 minutes', updated_at=now()
+WHERE id=$1 AND status='sending' AND attempts=$2 AND lease_until >= now()
+`
+
+type AdvanceSubmissionParams struct {
+	ID         uuid.UUID `json:"id"`
+	Attempts   int32     `json:"attempts"`
+	Submission string    `json:"submission"`
+}
+
+func (q *Queries) AdvanceSubmission(ctx context.Context, arg AdvanceSubmissionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, advanceSubmission, arg.ID, arg.Attempts, arg.Submission)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const cancelOutbox = `-- name: CancelOutbox :exec
 UPDATE outbox SET status = 'cancelled', updated_at = now() WHERE id = $1 AND status IN ('scheduled', 'pending', 'failed')
 `
@@ -46,7 +65,7 @@ WHERE id IN (
     FOR UPDATE SKIP LOCKED
     LIMIT $2
 )
-RETURNING id, account_id, draft_id, message_id_header, status, scheduled_at, attempts, next_attempt_at, lease_until, last_error, sent_at, created_at, updated_at
+RETURNING id, account_id, draft_id, message_id_header, status, scheduled_at, attempts, next_attempt_at, lease_until, last_error, sent_at, created_at, updated_at, submission
 `
 
 type ClaimDueOutboxParams struct {
@@ -79,6 +98,7 @@ func (q *Queries) ClaimDueOutbox(ctx context.Context, arg ClaimDueOutboxParams) 
 			&i.SentAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Submission,
 		); err != nil {
 			return nil, err
 		}
@@ -90,11 +110,46 @@ func (q *Queries) ClaimDueOutbox(ctx context.Context, arg ClaimDueOutboxParams) 
 	return items, nil
 }
 
+const claimSpecificOutbox = `-- name: ClaimSpecificOutbox :one
+UPDATE outbox o SET status='sending', lease_until=$2, attempts=attempts+1, updated_at=now()
+WHERE o.id=$1 AND o.next_attempt_at <= now()
+  AND (o.status='pending' OR (o.status='scheduled' AND o.scheduled_at<=now()))
+  AND NOT EXISTS (SELECT 1 FROM outbox active WHERE active.account_id=o.account_id AND active.status='sending')
+RETURNING o.id, o.account_id, o.draft_id, o.message_id_header, o.status, o.scheduled_at, o.attempts, o.next_attempt_at, o.lease_until, o.last_error, o.sent_at, o.created_at, o.updated_at, o.submission
+`
+
+type ClaimSpecificOutboxParams struct {
+	ID         uuid.UUID  `json:"id"`
+	LeaseUntil *time.Time `json:"lease_until"`
+}
+
+func (q *Queries) ClaimSpecificOutbox(ctx context.Context, arg ClaimSpecificOutboxParams) (Outbox, error) {
+	row := q.db.QueryRow(ctx, claimSpecificOutbox, arg.ID, arg.LeaseUntil)
+	var i Outbox
+	err := row.Scan(
+		&i.ID,
+		&i.AccountID,
+		&i.DraftID,
+		&i.MessageIDHeader,
+		&i.Status,
+		&i.ScheduledAt,
+		&i.Attempts,
+		&i.NextAttemptAt,
+		&i.LeaseUntil,
+		&i.LastError,
+		&i.SentAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Submission,
+	)
+	return i, err
+}
+
 const createOutbox = `-- name: CreateOutbox :one
 INSERT INTO outbox (id, account_id, draft_id, message_id_header,
     status, scheduled_at, next_attempt_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
-RETURNING id, account_id, draft_id, message_id_header, status, scheduled_at, attempts, next_attempt_at, lease_until, last_error, sent_at, created_at, updated_at
+RETURNING id, account_id, draft_id, message_id_header, status, scheduled_at, attempts, next_attempt_at, lease_until, last_error, sent_at, created_at, updated_at, submission
 `
 
 type CreateOutboxParams struct {
@@ -132,6 +187,7 @@ func (q *Queries) CreateOutbox(ctx context.Context, arg CreateOutboxParams) (Out
 		&i.SentAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Submission,
 	)
 	return i, err
 }
@@ -145,8 +201,34 @@ func (q *Queries) DeleteOutboxByDraft(ctx context.Context, draftID uuid.UUID) er
 	return err
 }
 
+const finishOutbox = `-- name: FinishOutbox :execrows
+UPDATE outbox SET status=$3, last_error=$4, lease_until=NULL, updated_at=now(),
+    sent_at=CASE WHEN $3='sent' THEN now() ELSE sent_at END
+WHERE id=$1 AND attempts=$2 AND status='sending'
+`
+
+type FinishOutboxParams struct {
+	ID        uuid.UUID `json:"id"`
+	Attempts  int32     `json:"attempts"`
+	Status    string    `json:"status"`
+	LastError string    `json:"last_error"`
+}
+
+func (q *Queries) FinishOutbox(ctx context.Context, arg FinishOutboxParams) (int64, error) {
+	result, err := q.db.Exec(ctx, finishOutbox,
+		arg.ID,
+		arg.Attempts,
+		arg.Status,
+		arg.LastError,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getOutbox = `-- name: GetOutbox :one
-SELECT id, account_id, draft_id, message_id_header, status, scheduled_at, attempts, next_attempt_at, lease_until, last_error, sent_at, created_at, updated_at FROM outbox WHERE id = $1
+SELECT id, account_id, draft_id, message_id_header, status, scheduled_at, attempts, next_attempt_at, lease_until, last_error, sent_at, created_at, updated_at, submission FROM outbox WHERE id = $1
 `
 
 func (q *Queries) GetOutbox(ctx context.Context, id uuid.UUID) (Outbox, error) {
@@ -166,12 +248,13 @@ func (q *Queries) GetOutbox(ctx context.Context, id uuid.UUID) (Outbox, error) {
 		&i.SentAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Submission,
 	)
 	return i, err
 }
 
 const listOutbox = `-- name: ListOutbox :many
-SELECT id, account_id, draft_id, message_id_header, status, scheduled_at, attempts, next_attempt_at, lease_until, last_error, sent_at, created_at, updated_at FROM outbox WHERE status IN ('scheduled', 'pending', 'sending', 'failed', 'copy_failed')
+SELECT id, account_id, draft_id, message_id_header, status, scheduled_at, attempts, next_attempt_at, lease_until, last_error, sent_at, created_at, updated_at, submission FROM outbox WHERE status IN ('scheduled', 'pending', 'sending', 'failed', 'copy_failed')
 ORDER BY COALESCE(scheduled_at, created_at), created_at
 `
 
@@ -198,6 +281,7 @@ func (q *Queries) ListOutbox(ctx context.Context) ([]Outbox, error) {
 			&i.SentAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Submission,
 		); err != nil {
 			return nil, err
 		}
@@ -209,58 +293,10 @@ func (q *Queries) ListOutbox(ctx context.Context) ([]Outbox, error) {
 	return items, nil
 }
 
-const markOutboxCopyFailed = `-- name: MarkOutboxCopyFailed :exec
-UPDATE outbox SET status = 'copy_failed', last_error = $2, lease_until = NULL, updated_at = now() WHERE id = $1
-`
-
-type MarkOutboxCopyFailedParams struct {
-	ID        uuid.UUID `json:"id"`
-	LastError string    `json:"last_error"`
-}
-
-func (q *Queries) MarkOutboxCopyFailed(ctx context.Context, arg MarkOutboxCopyFailedParams) error {
-	_, err := q.db.Exec(ctx, markOutboxCopyFailed, arg.ID, arg.LastError)
-	return err
-}
-
-const markOutboxFailed = `-- name: MarkOutboxFailed :exec
-UPDATE outbox SET status = 'failed', last_error = $2, lease_until = NULL, updated_at = now() WHERE id = $1
-`
-
-type MarkOutboxFailedParams struct {
-	ID        uuid.UUID `json:"id"`
-	LastError string    `json:"last_error"`
-}
-
-func (q *Queries) MarkOutboxFailed(ctx context.Context, arg MarkOutboxFailedParams) error {
-	_, err := q.db.Exec(ctx, markOutboxFailed, arg.ID, arg.LastError)
-	return err
-}
-
-const markOutboxSent = `-- name: MarkOutboxSent :exec
-UPDATE outbox SET status = 'sent', sent_at = now(), lease_until = NULL, last_error = '', updated_at = now()
-WHERE id = $1
-`
-
-func (q *Queries) MarkOutboxSent(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.Exec(ctx, markOutboxSent, id)
-	return err
-}
-
-const recoverStuckOutbox = `-- name: RecoverStuckOutbox :exec
-UPDATE outbox SET status = 'pending', lease_until = NULL, updated_at = now()
-WHERE status = 'sending' AND lease_until < now()
-`
-
-func (q *Queries) RecoverStuckOutbox(ctx context.Context) error {
-	_, err := q.db.Exec(ctx, recoverStuckOutbox)
-	return err
-}
-
 const rescheduleOutbox = `-- name: RescheduleOutbox :one
 UPDATE outbox SET scheduled_at = $2, status = 'scheduled', next_attempt_at = $2, updated_at = now()
 WHERE id = $1 AND status IN ('scheduled', 'pending', 'failed')
-RETURNING id, account_id, draft_id, message_id_header, status, scheduled_at, attempts, next_attempt_at, lease_until, last_error, sent_at, created_at, updated_at
+RETURNING id, account_id, draft_id, message_id_header, status, scheduled_at, attempts, next_attempt_at, lease_until, last_error, sent_at, created_at, updated_at, submission
 `
 
 type RescheduleOutboxParams struct {
@@ -285,12 +321,13 @@ func (q *Queries) RescheduleOutbox(ctx context.Context, arg RescheduleOutboxPara
 		&i.SentAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Submission,
 	)
 	return i, err
 }
 
 const retryOutbox = `-- name: RetryOutbox :execrows
-UPDATE outbox SET status = 'pending', next_attempt_at = $2, last_error = $3, updated_at = now()
+UPDATE outbox SET status = 'pending', submission='ready', next_attempt_at = $2, last_error = $3, updated_at = now()
 WHERE id = $1 AND status = 'failed'
 `
 
@@ -309,18 +346,24 @@ func (q *Queries) RetryOutbox(ctx context.Context, arg RetryOutboxParams) (int64
 }
 
 const scheduleOutboxRetry = `-- name: ScheduleOutboxRetry :execrows
-UPDATE outbox SET status = 'pending', next_attempt_at = $2, last_error = $3, updated_at = now()
-WHERE id = $1 AND status = 'sending'
+UPDATE outbox SET status='pending', submission='ready', lease_until=NULL, next_attempt_at=$2, last_error=$3, updated_at=now()
+WHERE id=$1 AND status='sending' AND attempts=$4
 `
 
 type ScheduleOutboxRetryParams struct {
 	ID            uuid.UUID `json:"id"`
 	NextAttemptAt time.Time `json:"next_attempt_at"`
 	LastError     string    `json:"last_error"`
+	Attempts      int32     `json:"attempts"`
 }
 
 func (q *Queries) ScheduleOutboxRetry(ctx context.Context, arg ScheduleOutboxRetryParams) (int64, error) {
-	result, err := q.db.Exec(ctx, scheduleOutboxRetry, arg.ID, arg.NextAttemptAt, arg.LastError)
+	result, err := q.db.Exec(ctx, scheduleOutboxRetry,
+		arg.ID,
+		arg.NextAttemptAt,
+		arg.LastError,
+		arg.Attempts,
+	)
 	if err != nil {
 		return 0, err
 	}

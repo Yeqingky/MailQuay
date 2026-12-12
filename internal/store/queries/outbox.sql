@@ -40,22 +40,28 @@ WHERE id IN (
 )
 RETURNING *;
 
--- name: MarkOutboxSent :exec
-UPDATE outbox SET status = 'sent', sent_at = now(), lease_until = NULL, last_error = '', updated_at = now()
-WHERE id = $1;
+-- name: ClaimSpecificOutbox :one
+UPDATE outbox o SET status='sending', lease_until=$2, attempts=attempts+1, updated_at=now()
+WHERE o.id=$1 AND o.next_attempt_at <= now()
+  AND (o.status='pending' OR (o.status='scheduled' AND o.scheduled_at<=now()))
+  AND NOT EXISTS (SELECT 1 FROM outbox active WHERE active.account_id=o.account_id AND active.status='sending')
+RETURNING o.*;
 
--- name: MarkOutboxCopyFailed :exec
-UPDATE outbox SET status = 'copy_failed', last_error = $2, lease_until = NULL, updated_at = now() WHERE id = $1;
+-- name: AdvanceSubmission :execrows
+UPDATE outbox SET submission=$3, lease_until=now()+interval '6 minutes', updated_at=now()
+WHERE id=$1 AND status='sending' AND attempts=$2 AND lease_until >= now();
 
--- name: MarkOutboxFailed :exec
-UPDATE outbox SET status = 'failed', last_error = $2, lease_until = NULL, updated_at = now() WHERE id = $1;
+-- name: FinishOutbox :execrows
+UPDATE outbox SET status=$3, last_error=$4, lease_until=NULL, updated_at=now(),
+    sent_at=CASE WHEN $3='sent' THEN now() ELSE sent_at END
+WHERE id=$1 AND attempts=$2 AND status='sending';
 
 -- name: ScheduleOutboxRetry :execrows
-UPDATE outbox SET status = 'pending', next_attempt_at = $2, last_error = $3, updated_at = now()
-WHERE id = $1 AND status = 'sending';
+UPDATE outbox SET status='pending', submission='ready', lease_until=NULL, next_attempt_at=$2, last_error=$3, updated_at=now()
+WHERE id=$1 AND status='sending' AND attempts=$4;
 
 -- name: RetryOutbox :execrows
-UPDATE outbox SET status = 'pending', next_attempt_at = $2, last_error = $3, updated_at = now()
+UPDATE outbox SET status = 'pending', submission='ready', next_attempt_at = $2, last_error = $3, updated_at = now()
 WHERE id = $1 AND status = 'failed';
 
 -- name: CancelOutbox :exec
@@ -68,7 +74,3 @@ RETURNING *;
 
 -- name: DeleteOutboxByDraft :exec
 DELETE FROM outbox WHERE draft_id = $1 AND status IN ('scheduled', 'pending', 'failed', 'cancelled');
-
--- name: RecoverStuckOutbox :exec
-UPDATE outbox SET status = 'pending', lease_until = NULL, updated_at = now()
-WHERE status = 'sending' AND lease_until < now();

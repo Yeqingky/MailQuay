@@ -178,6 +178,9 @@ func TestOutboxSendsSMTPAndMarksDraft(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := composer.SendNow(ctx, out.ID); err == nil {
+		t.Fatal("sent record was submitted twice")
+	}
 	if updated.Status != "sent" {
 		t.Fatalf("outbox status = %q (%s)", updated.Status, updated.LastError)
 	}
@@ -203,6 +206,36 @@ func TestOutboxSendsSMTPAndMarksDraft(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Simulate process loss either side of the final SMTP acknowledgement.
+	for id, phase := range map[uuid.UUID]string{out.ID: "uncertain", secondOut.ID: "accepted"} {
+		if _, err := st.Pool().Exec(ctx, `UPDATE outbox SET status='sending',lease_until=now()-interval '1 second',submission=$2 WHERE id=$1`, id, phase); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runCtx, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); composer.Run(runCtx) }()
+	defer func() { stop(); <-done }()
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		one, err := st.GetOutbox(ctx, out.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		two, err := st.GetOutbox(ctx, secondOut.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if one.Status == "failed" && two.Status == "sent" && two.Attempts == 2 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal(one.Status, two.Status)
+		case <-poll.C:
+		}
+	}
 	sink.mu.Lock()
 	defer sink.mu.Unlock()
 	if sink.connections != 1 {

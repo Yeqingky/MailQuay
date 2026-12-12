@@ -502,6 +502,15 @@ func (c *Client) Select(ctx context.Context, path string) (Selected, error) {
 	return out, err
 }
 
+// HasMessageID checks a selected mailbox during recovery of an interrupted send.
+func (c *Client) HasMessageID(ctx context.Context, id string) (bool, error) {
+	if id == "" {
+		return false, errors.New("empty message ID")
+	}
+	uids, err := c.search(ctx, &imap.SearchCriteria{Header: []imap.SearchCriteriaHeaderField{{Key: "Message-ID", Value: id}}})
+	return len(uids) > 0, err
+}
+
 // UIDSearchAll returns the UIDs of all messages in the selected mailbox.
 func (c *Client) UIDSearchAll(ctx context.Context) ([]uint32, error) {
 	return c.search(ctx, &imap.SearchCriteria{})

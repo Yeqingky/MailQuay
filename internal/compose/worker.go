@@ -22,13 +22,13 @@ import (
 )
 
 const (
-	outboxLease         = 5 * time.Minute
+	outboxLease         = 6 * time.Minute
 	outboxDispatchLimit = 4
 )
 
 // Run starts the outbox dispatcher.
 func (s *Service) Run(ctx context.Context) {
-	_ = s.store.RecoverStuckOutbox(ctx)
+
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
 	var wg sync.WaitGroup
@@ -99,6 +99,10 @@ func (s *Service) dispatch(ctx context.Context, sem chan struct{}, wg *sync.Wait
 }
 
 func (s *Service) sendOne(ctx context.Context, outbox sqlcgen.Outbox) {
+	if outbox.Submission != "ready" {
+		s.reconcileSubmission(ctx, outbox)
+		return
+	}
 	draft, err := s.store.GetDraft(ctx, outbox.DraftID)
 	if err != nil {
 		s.failPermanent(ctx, outbox, err)
@@ -136,30 +140,82 @@ func (s *Service) sendOne(ctx context.Context, outbox sqlcgen.Outbox) {
 		s.failPermanent(ctx, outbox, errors.New("no valid recipients"))
 		return
 	}
-	err = s.smtpSession(acct.ID).Send(ctx, smtpclient.Config{
+	committing := false
+	err = s.smtpSession(acct.ID).SendWithCommit(ctx, smtpclient.Config{
 		Address: *acct.SmtpAddr, Security: acct.SmtpSecurity, Username: creds.SMTPUsername,
 		Password: creds.SMTPPassword, AccessToken: creds.AccessToken,
 		HELOHostname: acct.SmtpHeloHostname, Timeout: 60 * time.Second,
-	}, acct.Email, recipients, raw)
+	}, acct.Email, recipients, raw, func() error {
+		if err := s.advanceSubmission(ctx, outbox, "uncertain"); err != nil {
+			return err
+		}
+		committing = true
+		return nil
+	})
+	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	defer cancel()
 	if err != nil {
-		s.handleSendError(ctx, outbox, acct, err)
+		var reply *smtp.SMTPError
+		if committing && !errors.As(err, &reply) {
+			s.reconcileSubmission(finishCtx, outbox)
+			return
+		}
+		s.handleSendError(finishCtx, outbox, acct, err)
 		return
 	}
-	if err := s.storeSentCopy(ctx, acct, draft, raw); err != nil {
-		s.logger.Warn("store sent copy", "outbox", outbox.ID, "error", err)
-		_ = s.store.MarkOutboxCopyFailed(ctx, sqlcgen.MarkOutboxCopyFailedParams{ID: outbox.ID, LastError: err.Error()})
-		_ = s.store.SetDraftStatus(ctx, sqlcgen.SetDraftStatusParams{ID: draft.ID, Status: "copy_failed", LastError: err.Error()})
-		outbox.Status = "copy_failed"
-		outbox.LastError = err.Error()
-		s.publishOutbox(outbox)
+	if err := s.advanceSubmission(finishCtx, outbox, "accepted"); err != nil {
+		s.logger.Error("persist SMTP acceptance", "outbox", outbox.ID, "error", err)
 		return
 	}
-	_ = s.store.MarkOutboxSent(ctx, outbox.ID)
-	_ = s.store.SetDraftSent(ctx, sqlcgen.SetDraftSentParams{ID: draft.ID, SentMessageID: nil})
-	outbox.Status = "sent"
-	outbox.LastError = ""
-	s.publishOutbox(outbox)
-	s.reportTask(ctx, outbox, "completed", "")
+	if err := s.storeSentCopy(finishCtx, acct, draft, raw); err != nil {
+		s.finish(finishCtx, outbox, "copy_failed", err.Error())
+		return
+	}
+	s.finish(finishCtx, outbox, "sent", "")
+}
+
+func (s *Service) advanceSubmission(ctx context.Context, row sqlcgen.Outbox, phase string) error {
+	n, err := s.store.AdvanceSubmission(ctx, sqlcgen.AdvanceSubmissionParams{ID: row.ID, Attempts: row.Attempts, Submission: phase})
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return errors.New("outbox lease expired")
+	}
+	return nil
+}
+
+func (s *Service) reconcileSubmission(ctx context.Context, row sqlcgen.Outbox) {
+	acct, err := s.accounts.Get(ctx, row.AccountID)
+	if err == nil && row.Submission == "accepted" && acct.ReceiveProtocol == "imap" && acct.SentCopyMode != "append" {
+		s.finish(ctx, row, "sent", "")
+		return
+	}
+	found := false
+	if err == nil && acct.ReceiveProtocol == "imap" {
+		mb, mbErr := s.store.GetMailboxByRole(ctx, sqlcgen.GetMailboxByRoleParams{AccountID: acct.ID, Role: "sent"})
+		if mbErr == nil {
+			creds, credErr := s.accounts.Credentials(ctx, acct)
+			if credErr == nil {
+				err = s.sessions.Do(ctx, acct.ID, false, s.imapDialer(acct, creds), func(ctx context.Context, client *imapclient.Client) error {
+					if _, err := client.Select(ctx, mb.Path); err != nil {
+						return err
+					}
+					var searchErr error
+					found, searchErr = client.HasMessageID(ctx, row.MessageIDHeader)
+					return searchErr
+				})
+			}
+		}
+	}
+	switch {
+	case found && err == nil:
+		s.finish(ctx, row, "sent", "")
+	case row.Submission == "accepted":
+		s.finish(ctx, row, "copy_failed", "SMTP accepted the message. Check the sent copy.")
+	default:
+		s.finish(ctx, row, "failed", "Delivery uncertain. Check Sent before retrying.")
+	}
 }
 
 func (s *Service) handleSendError(ctx context.Context, outbox sqlcgen.Outbox, acct sqlcgen.Account, cause error) {
@@ -171,8 +227,9 @@ func (s *Service) handleSendError(ctx context.Context, outbox sqlcgen.Outbox, ac
 	}
 	delay := platform.Backoff(int(outbox.Attempts)+1, 30*time.Second, 15*time.Minute)
 	next := time.Now().UTC().Add(delay)
-	if _, err := s.store.ScheduleOutboxRetry(ctx, sqlcgen.ScheduleOutboxRetryParams{ID: outbox.ID, NextAttemptAt: next, LastError: cause.Error()}); err != nil {
+	if n, err := s.store.ScheduleOutboxRetry(ctx, sqlcgen.ScheduleOutboxRetryParams{ID: outbox.ID, Attempts: outbox.Attempts, NextAttemptAt: next, LastError: cause.Error()}); err != nil || n != 1 {
 		s.logger.Warn("schedule outbox retry", "outbox", outbox.ID, "error", err)
+		return
 	}
 	outbox.Status = "pending"
 	outbox.LastError = cause.Error()
@@ -181,12 +238,34 @@ func (s *Service) handleSendError(ctx context.Context, outbox sqlcgen.Outbox, ac
 }
 
 func (s *Service) failPermanent(ctx context.Context, outbox sqlcgen.Outbox, cause error) {
-	_ = s.store.MarkOutboxFailed(ctx, sqlcgen.MarkOutboxFailedParams{ID: outbox.ID, LastError: cause.Error()})
-	_ = s.store.SetDraftStatus(ctx, sqlcgen.SetDraftStatusParams{ID: outbox.DraftID, Status: "failed", LastError: cause.Error()})
-	outbox.Status = "failed"
-	outbox.LastError = cause.Error()
-	s.publishOutbox(outbox)
-	s.reportTask(ctx, outbox, "failed", cause.Error())
+	s.finish(ctx, outbox, "failed", cause.Error())
+}
+
+func (s *Service) finish(parent context.Context, row sqlcgen.Outbox, status, detail string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 10*time.Second)
+	defer cancel()
+	err := s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
+		n, err := q.FinishOutbox(ctx, sqlcgen.FinishOutboxParams{ID: row.ID, Attempts: row.Attempts, Status: status, LastError: detail})
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return errors.New("stale outbox claim")
+		}
+		return q.SetDraftStatus(ctx, sqlcgen.SetDraftStatusParams{ID: row.DraftID, Status: status, LastError: detail})
+	})
+	if err != nil {
+		s.logger.Error("finish outbox", "outbox", row.ID, "error", err)
+		return
+	}
+	row.Status = status
+	row.LastError = detail
+	s.publishOutbox(row)
+	taskStatus := "failed"
+	if status == "sent" {
+		taskStatus = "completed"
+	}
+	s.reportTask(ctx, row, taskStatus, detail)
 }
 
 func (s *Service) reportTask(ctx context.Context, outbox sqlcgen.Outbox, status, errText string) {
@@ -422,7 +501,8 @@ func truncateRunes(s string, n int) string {
 
 // SendNow attempts one outbox record immediately (integration tests and admin retries).
 func (s *Service) SendNow(ctx context.Context, outboxID uuid.UUID) error {
-	outbox, err := s.store.GetOutbox(ctx, outboxID)
+	lease := time.Now().Add(outboxLease)
+	outbox, err := s.store.ClaimSpecificOutbox(ctx, sqlcgen.ClaimSpecificOutboxParams{ID: outboxID, LeaseUntil: &lease})
 	if err != nil {
 		return err
 	}

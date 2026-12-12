@@ -39,6 +39,11 @@ func NewSession() *Session {
 // when it is healthy. The caller must not invoke Send concurrently for the
 // same account; the session serializes calls with a mutex anyway.
 func (s *Session) Send(ctx context.Context, cfg Config, from string, recipients []string, raw []byte) error {
+	return s.SendWithCommit(ctx, cfg, from, recipients, raw, nil)
+}
+
+// SendWithCommit calls beforeCommit immediately before terminating DATA.
+func (s *Session) SendWithCommit(ctx context.Context, cfg Config, from string, recipients []string, raw []byte, beforeCommit func() error) error {
 	timeout, err := validateSend(cfg, from, recipients)
 	if err != nil {
 		return err
@@ -71,7 +76,7 @@ func (s *Session) Send(ctx context.Context, cfg Config, from string, recipients 
 		s.sends = 0
 	}
 
-	if err := sendOnClient(ctx, s.client, s.conn, timeout, from, recipients, raw); err != nil {
+	if err := sendOnClient(ctx, s.client, s.conn, timeout, from, recipients, raw, beforeCommit); err != nil {
 		s.recoverLocked(ctx, timeout)
 		return err
 	}

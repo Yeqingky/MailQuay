@@ -74,7 +74,7 @@ func Send(ctx context.Context, cfg Config, from string, recipients []string, raw
 	}
 	defer c.Close()
 
-	if err := sendOnClient(ctx, c, rawConn, timeout, from, recipients, raw); err != nil {
+	if err := sendOnClient(ctx, c, rawConn, timeout, from, recipients, raw, nil); err != nil {
 		_ = c.Reset()
 		return err
 	}
@@ -107,7 +107,7 @@ func validateSend(cfg Config, from string, recipients []string) (time.Duration, 
 	return timeout, nil
 }
 
-func sendOnClient(ctx context.Context, c *smtp.Client, rawConn net.Conn, timeout time.Duration, from string, recipients []string, raw []byte) error {
+func sendOnClient(ctx context.Context, c *smtp.Client, rawConn net.Conn, timeout time.Duration, from string, recipients []string, raw []byte, beforeCommit func() error) error {
 	body := normalizeCRLF(raw)
 	mailOpts := &smtp.MailOptions{Size: int64(len(body))}
 	if needsUTF8(from, recipients) {
@@ -127,8 +127,16 @@ func sendOnClient(ctx context.Context, c *smtp.Client, rawConn net.Conn, timeout
 			return fmt.Errorf("data: %w", err)
 		}
 		if _, err := w.Write(body); err != nil {
-			_ = w.Close()
+			_ = rawConn.Close()
 			return fmt.Errorf("write message: %w", err)
+		}
+		// Closing DATA sends its terminating dot. Abort the transport if we
+		// cannot durably record this boundary before committing the message.
+		if beforeCommit != nil {
+			if err := beforeCommit(); err != nil {
+				_ = rawConn.Close()
+				return err
+			}
 		}
 		if err := w.Close(); err != nil {
 			return fmt.Errorf("finish message: %w", err)

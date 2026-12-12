@@ -186,6 +186,7 @@ type Outbox struct {
 	SentAt          *time.Time `json:"sent_at"`
 	CreatedAt       time.Time  `json:"created_at"`
 	UpdatedAt       time.Time  `json:"updated_at"`
+	Submission      string     `json:"submission"`
 }
 
 type PendingOp struct {
