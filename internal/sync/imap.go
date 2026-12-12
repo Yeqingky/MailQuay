@@ -338,6 +338,7 @@ func (s *Service) reconcileRecentFlags(ctx context.Context, client *imapclient.C
 }
 
 func (s *Service) storeEnvelopeBatch(ctx context.Context, acct sqlcgen.Account, mb sqlcgen.Mailbox, envelopes []imapclient.Envelope, bulk *bulkEvents) error {
+	ids := make([]uuid.UUID, 0, len(envelopes))
 	inserted := make([]sqlcgen.Message, 0, len(envelopes))
 	err := s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
 		for _, env := range envelopes {
@@ -347,12 +348,21 @@ func (s *Service) storeEnvelopeBatch(ctx context.Context, acct sqlcgen.Account, 
 			}
 			if row != nil {
 				inserted = append(inserted, *row)
+				if s.shouldPrefetch(acct, *row) {
+					ids = append(ids, row.ID)
+				}
 			}
+		}
+		if len(ids) > 0 {
+			return q.EnqueueBodies(ctx, ids)
 		}
 		return nil
 	})
 	if err != nil {
 		return err
+	}
+	if len(ids) > 0 {
+		s.wakeBodies()
 	}
 	for _, row := range inserted {
 		if bulk == nil {
@@ -360,7 +370,7 @@ func (s *Service) storeEnvelopeBatch(ctx context.Context, acct sqlcgen.Account, 
 		} else if bulk.due() {
 			s.hub.Publish("mailbox.updated", mailboxProgressEvent(mb, acct))
 		}
-		s.maybePrefetch(acct, mb, row)
+
 	}
 	return nil
 }
@@ -439,14 +449,8 @@ func storeIMAPEnvelope(ctx context.Context, q *sqlcgen.Queries, acct sqlcgen.Acc
 	return &row, err
 }
 
-func (s *Service) maybePrefetch(acct sqlcgen.Account, mb sqlcgen.Mailbox, msg sqlcgen.Message) {
-	if acct.DownloadScope == "headers" {
-		return
-	}
-	if acct.DownloadScope == "full_no_attachments" && msg.Size > s.settings.BodyPrefetchMaxBytes() {
-		return
-	}
-	s.enqueueBody(msg.ID, false)
+func (s *Service) shouldPrefetch(acct sqlcgen.Account, msg sqlcgen.Message) bool {
+	return acct.DownloadScope == "full_with_attachments" || (acct.DownloadScope == "full_no_attachments" && msg.Size <= s.settings.BodyPrefetchMaxBytes())
 }
 
 func addressMap(addrs []imapclient.Address) map[string]string {

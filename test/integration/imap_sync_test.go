@@ -140,6 +140,10 @@ func TestIMAPInitialSyncAndBodyFetch(t *testing.T) {
 	if len(rows) != 2 {
 		t.Fatalf("synced %d messages, want 2", len(rows))
 	}
+	var queued int
+	if err := st.Pool().QueryRow(ctx, "SELECT count(*) FROM body_jobs WHERE account_id=$1", acct.ID).Scan(&queued); err != nil || queued != 2 {
+		t.Fatalf("durable prefetch jobs=%d err=%v", queued, err)
+	}
 	var firstID = rows[0].ID
 	for _, row := range rows {
 		if row.MessageIDHeader == "<one@example.com>" {
@@ -182,6 +186,31 @@ func TestIMAPInitialSyncAndBodyFetch(t *testing.T) {
 	}
 	if len(unreadInbox) != 1 || unreadInbox[0].MessageIDHeader != "<two@example.com>" {
 		t.Fatalf("mailbox unread = %d messages, want only <two@example.com>", len(unreadInbox))
+	}
+	// A fresh service must drain jobs even without any new IMAP envelopes.
+	restarted := mailsync.NewService(st, cfg, logger, hub, blobs, accounts, mailboxes, messages, settingsSvc, nil, mailsession.NewPool(time.Minute))
+	restarted.Start(ctx)
+	defer restarted.Stop()
+	poll := time.NewTicker(20 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		if err := st.Pool().QueryRow(ctx, "SELECT count(*) FROM body_jobs WHERE account_id=$1", acct.ID).Scan(&queued); err != nil {
+			t.Fatal(err)
+		}
+		if queued == 0 {
+			break
+		}
+		select {
+		case <-poll.C:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	for _, row := range rows {
+		msg, err := st.GetMessage(ctx, row.ID)
+		if err != nil || msg.BodyState != "cached" {
+			t.Fatalf("prefetch after restart: %s %v", msg.BodyState, err)
+		}
 	}
 }
 

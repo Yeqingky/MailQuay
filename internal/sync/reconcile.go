@@ -63,6 +63,13 @@ func (s *Service) runScopeReconcile(ctx context.Context, acct sqlcgen.Account) {
 			s.logger.Debug("clear attachments", "account", acct.ID, "error", err)
 		}
 	}
+	if acct.ReceiveProtocol == "imap" && acct.DownloadScope != "headers" {
+		if err := s.store.RequeueAccountBodies(ctx, sqlcgen.RequeueAccountBodiesParams{AccountID: acct.ID, IncludeAttachments: acct.DownloadScope == "full_with_attachments"}); err != nil {
+			s.logger.Warn("requeue bodies", "error", err)
+			return
+		}
+		s.wakeBodies()
+	}
 	if total == 0 {
 		total = done
 	}

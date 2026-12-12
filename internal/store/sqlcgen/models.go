@@ -63,6 +63,13 @@ type Attachment struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
+type BodyJob struct {
+	MessageID   uuid.UUID `json:"message_id"`
+	AccountID   uuid.UUID `json:"account_id"`
+	AvailableAt time.Time `json:"available_at"`
+	Attempts    int32     `json:"attempts"`
+}
+
 type Draft struct {
 	ID                uuid.UUID       `json:"id"`
 	AccountID         uuid.UUID       `json:"account_id"`

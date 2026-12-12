@@ -58,7 +58,7 @@ type Service struct {
 	nextSync    map[uuid.UUID]time.Time
 	taskIDs     map[string]uuid.UUID
 	trigger     chan syncRequest
-	bodyCh      chan bodyRequest
+	bodyWake    chan struct{}
 	ctx         context.Context
 	stopOnce    sync.Once
 	cancel      context.CancelFunc
@@ -77,11 +77,6 @@ type accountQueue struct {
 	dirty          []syncRequest
 	running        bool
 	runningMailbox uuid.UUID
-}
-
-type bodyRequest struct {
-	messageID uuid.UUID
-	force     bool
 }
 
 // NewService wires the synchronization service.
@@ -106,7 +101,7 @@ func NewService(st *store.Store, cfg *config.Config, logger *slog.Logger, hub *e
 		authBlocked: make(map[uuid.UUID]bool), autoBlocked: make(map[uuid.UUID]bool),
 		noIdle: make(map[uuid.UUID]bool), idleRunID: make(map[uuid.UUID]uint64),
 		nextSync: make(map[uuid.UUID]time.Time), taskIDs: make(map[string]uuid.UUID),
-		trigger: make(chan syncRequest, 512), bodyCh: make(chan bodyRequest, 512),
+		trigger: make(chan syncRequest, 512), bodyWake: make(chan struct{}, 1),
 	}
 }
 
@@ -849,36 +844,6 @@ func taskPayload(task sqlcgen.Task) map[string]any {
 		payload["error"] = task.Error
 	}
 	return payload
-}
-
-func (s *Service) enqueueBody(messageID uuid.UUID, force bool) {
-	select {
-	case s.bodyCh <- bodyRequest{messageID: messageID, force: force}:
-	default:
-	}
-}
-
-func (s *Service) bodyWorker(ctx context.Context) {
-	defer s.wg.Done()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case req := <-s.bodyCh:
-			s.fetchLim.setLimit(s.settings.CurrentSnapshot().Effective.FetchConcurrency)
-			if !s.fetchLim.acquire(ctx) {
-				return
-			}
-			go func(req bodyRequest) {
-				defer s.fetchLim.release()
-				fctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-				defer cancel()
-				if _, err := s.messages.Body(fctx, req.messageID, req.force); err != nil {
-					s.logger.Debug("prefetch body", "message", req.messageID, "error", err)
-				}
-			}(req)
-		}
-	}
 }
 
 func (s *Service) enqueueSearch(ctx context.Context, messageID uuid.UUID, op string) {
