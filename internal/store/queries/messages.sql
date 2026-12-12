@@ -314,3 +314,9 @@ LIMIT sqlc.arg(page_limit);
 
 -- name: ListMailboxIDsForDedupe :many
 SELECT DISTINCT mailbox_id FROM messages WHERE account_id = $1 AND dedupe_key = $2;
+
+-- name: ListUIDsFrom :many
+SELECT uid::bigint FROM messages WHERE mailbox_id=sqlc.arg(mailbox_id) AND uid >= sqlc.arg(from_uid)::bigint;
+
+-- name: HasMovedMessages :one
+SELECT EXISTS (SELECT 1 FROM messages WHERE mailbox_id=$1 AND uid IS NULL AND message_id_header <> '');

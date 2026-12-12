@@ -18,6 +18,12 @@ func (s *Service) runScopeReconcile(ctx context.Context, acct sqlcgen.Account) {
 		}
 		return
 	}
+	if acct.ReceiveProtocol == "imap" {
+		if err := s.store.ResetMailboxCheckpoints(ctx, acct.ID); err != nil {
+			s.logger.Warn("reset sync range", "error", err)
+			return
+		}
+	}
 	rows, _ := s.store.ListMessageViewsForAccount(ctx, acct.ID)
 	total := int32(len(rows))
 	done := int32(0)

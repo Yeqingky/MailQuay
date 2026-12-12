@@ -165,7 +165,7 @@ func (s *Service) syncIMAPMailbox(ctx context.Context, client *imapclient.Client
 		mb.Uidnext = nil
 		mb.Highestmodseq = nil
 	}
-	uids, err := s.mailboxNewUIDs(ctx, client, acct, mb, initial)
+	uids, err := s.mailboxNewUIDs(ctx, client, acct, mb, selected.UIDNext)
 	if err != nil {
 		return err
 	}
@@ -202,10 +202,12 @@ func (s *Service) syncIMAPMailbox(ctx context.Context, client *imapclient.Client
 		if err != nil {
 			return fmt.Errorf("fetch envelopes: %w", err)
 		}
+		if len(envelopes) != len(batch) {
+			return fmt.Errorf("incomplete UID fetch: received %d of %d", len(envelopes), len(batch))
+		}
 		for _, env := range envelopes {
 			if err := s.storeIMAPEnvelope(ctx, acct, mb, env, bulk); err != nil {
-				s.logger.Warn("store envelope", "message", env.MessageID, "uid", env.UID, "error", err)
-				continue
+				return fmt.Errorf("store UID %d: %w", env.UID, err)
 			}
 		}
 		done += len(batch)
@@ -240,41 +242,49 @@ func (s *Service) syncIMAPMailbox(ctx context.Context, client *imapclient.Client
 	return nil
 }
 
-func (s *Service) mailboxNewUIDs(ctx context.Context, client *imapclient.Client, acct sqlcgen.Account, mb sqlcgen.Mailbox, initial bool) ([]uint32, error) {
-	known, err := s.store.ListMessageUIDsByMailbox(ctx, mb.ID)
-	if err != nil {
-		return nil, fmt.Errorf("list known uids: %w", err)
+func (s *Service) mailboxNewUIDs(ctx context.Context, client *imapclient.Client, acct sqlcgen.Account, mb sqlcgen.Mailbox, next uint32) ([]uint32, error) {
+	// Only a fully persisted sync advances UIDNEXT. A high UID can already
+	// exist after an interrupted batch or a MOVE into this mailbox.
+	var from uint32
+	if mb.Uidnext != nil && *mb.Uidnext > 0 {
+		from = uint32(*mb.Uidnext)
 	}
-	knownSet := make(map[uint32]struct{}, len(known))
-	var maxUID uint32
-	for _, raw := range known {
-		if raw == nil {
-			continue
+	if from > 0 {
+		moved, err := s.store.HasMovedMessages(ctx, mb.ID)
+		if err != nil {
+			return nil, err
 		}
-		uid := uint32(*raw)
-		knownSet[uid] = struct{}{}
-		if uid > maxUID {
-			maxUID = uid
+		if moved {
+			from = 0
 		}
+	}
+	if from > 0 && next == from {
+		return nil, nil
 	}
 	var uids []uint32
-	if len(known) == 0 && initial {
-		if acct.InitialSyncCutoffAt != nil {
-			uids, err = client.UIDSearchSince(ctx, *acct.InitialSyncCutoffAt)
-		} else {
-			uids, err = client.UIDSearchAll(ctx)
-		}
-	} else if len(known) == 0 {
-		uids, err = client.UIDSearchAll(ctx)
+	var err error
+	if from == 0 && acct.InitialSyncCutoffAt != nil {
+		uids, err = client.UIDSearchSince(ctx, *acct.InitialSyncCutoffAt)
 	} else {
-		uids, err = client.UIDSearchNew(ctx, maxUID+1)
+		uids, err = client.UIDSearchNew(ctx, from)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("search uids: %w", err)
 	}
-	out := make([]uint32, 0, len(uids))
+	if len(uids) == 0 {
+		return nil, nil
+	}
+	known, err := s.store.ListUIDsFrom(ctx, sqlcgen.ListUIDsFromParams{MailboxID: mb.ID, FromUid: int64(from)})
+	if err != nil {
+		return nil, fmt.Errorf("list imported uids: %w", err)
+	}
+	seen := make(map[uint32]bool, len(known))
+	for _, uid := range known {
+		seen[uint32(uid)] = true
+	}
+	out := uids[:0]
 	for _, uid := range uids {
-		if _, exists := knownSet[uid]; !exists {
+		if uid >= from && !seen[uid] {
 			out = append(out, uid)
 		}
 	}

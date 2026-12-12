@@ -599,6 +599,17 @@ func (q *Queries) GetMessagesByDedupe(ctx context.Context, arg GetMessagesByDedu
 	return items, nil
 }
 
+const hasMovedMessages = `-- name: HasMovedMessages :one
+SELECT EXISTS (SELECT 1 FROM messages WHERE mailbox_id=$1 AND uid IS NULL AND message_id_header <> '')
+`
+
+func (q *Queries) HasMovedMessages(ctx context.Context, mailboxID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, hasMovedMessages, mailboxID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const insertMessage = `-- name: InsertMessage :one
 INSERT INTO messages (
     id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id,
@@ -1746,6 +1757,35 @@ func (q *Queries) ListThreadRebuildMessages(ctx context.Context) ([]ListThreadRe
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUIDsFrom = `-- name: ListUIDsFrom :many
+SELECT uid::bigint FROM messages WHERE mailbox_id=$1 AND uid >= $2::bigint
+`
+
+type ListUIDsFromParams struct {
+	MailboxID uuid.UUID `json:"mailbox_id"`
+	FromUid   int64     `json:"from_uid"`
+}
+
+func (q *Queries) ListUIDsFrom(ctx context.Context, arg ListUIDsFromParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listUIDsFrom, arg.MailboxID, arg.FromUid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var uid int64
+		if err := rows.Scan(&uid); err != nil {
+			return nil, err
+		}
+		items = append(items, uid)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

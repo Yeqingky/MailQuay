@@ -48,3 +48,6 @@ UPDATE mailboxes SET uidvalidity = NULL, uidnext = NULL, highestmodseq = NULL, t
 
 -- name: DeleteMailboxesByAccount :exec
 DELETE FROM mailboxes WHERE account_id = $1;
+
+-- name: ResetMailboxCheckpoints :exec
+UPDATE mailboxes SET uidnext=NULL WHERE account_id=$1;

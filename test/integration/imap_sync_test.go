@@ -119,6 +119,13 @@ func TestIMAPInitialSyncAndBodyFetch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := st.Pool().Exec(ctx, `ALTER TABLE messages ADD CONSTRAINT reject_first CHECK (uid <> 1)`); err != nil {
+		t.Fatal(err)
+	}
+	_ = syncer.SyncNow(ctx, acct.ID)
+	if _, err := st.Pool().Exec(ctx, `ALTER TABLE messages DROP CONSTRAINT reject_first`); err != nil {
+		t.Fatal(err)
+	}
 	if err := syncer.SyncNow(ctx, acct.ID); err != nil {
 		t.Fatal(err)
 	}

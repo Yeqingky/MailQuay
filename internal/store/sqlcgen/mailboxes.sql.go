@@ -215,6 +215,15 @@ func (q *Queries) ListMailboxes(ctx context.Context, accountID uuid.UUID) ([]Mai
 	return items, nil
 }
 
+const resetMailboxCheckpoints = `-- name: ResetMailboxCheckpoints :exec
+UPDATE mailboxes SET uidnext=NULL WHERE account_id=$1
+`
+
+func (q *Queries) ResetMailboxCheckpoints(ctx context.Context, accountID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, resetMailboxCheckpoints, accountID)
+	return err
+}
+
 const resetMailboxUIDs = `-- name: ResetMailboxUIDs :exec
 UPDATE mailboxes SET uidvalidity = NULL, uidnext = NULL, highestmodseq = NULL, total = 0, unread = 0, updated_at = now() WHERE id = $1
 `
