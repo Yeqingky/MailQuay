@@ -21,7 +21,8 @@ WITH changed AS (
 )
 INSERT INTO search_jobs (id,message_id,op) SELECT $4::uuid,id,'index' FROM changed
 ON CONFLICT (message_id) WHERE status IN ('pending','processing')
-DO UPDATE SET op='index', status='pending', next_attempt_at=now(), last_error=''
+DO UPDATE SET op='index', status='pending', attempts=0, lease_until=NULL,
+    next_attempt_at=now(), updated_at=now(), last_error=''
 `
 
 type ApplyRemoteFlagsParams struct {

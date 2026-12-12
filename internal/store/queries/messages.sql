@@ -106,7 +106,8 @@ WITH changed AS (
 )
 INSERT INTO search_jobs (id,message_id,op) SELECT sqlc.arg(job_id)::uuid,id,'index' FROM changed
 ON CONFLICT (message_id) WHERE status IN ('pending','processing')
-DO UPDATE SET op='index', status='pending', next_attempt_at=now(), last_error='';
+DO UPDATE SET op='index', status='pending', attempts=0, lease_until=NULL,
+    next_attempt_at=now(), updated_at=now(), last_error='';
 
 -- name: UpdateMessageFlags :exec
 UPDATE messages SET flags = $2, keywords = $3, modseq = COALESCE($4, modseq), updated_at = now() WHERE id = $1;

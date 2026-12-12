@@ -61,11 +61,17 @@ func (q *Queries) ClaimSearchJobs(ctx context.Context, arg ClaimSearchJobsParams
 }
 
 const completeSearchJob = `-- name: CompleteSearchJob :exec
-DELETE FROM search_jobs WHERE id = $1
+DELETE FROM search_jobs
+WHERE id = $1 AND status = 'processing' AND lease_until = $2
 `
 
-func (q *Queries) CompleteSearchJob(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.Exec(ctx, completeSearchJob, id)
+type CompleteSearchJobParams struct {
+	ID         uuid.UUID  `json:"id"`
+	LeaseUntil *time.Time `json:"lease_until"`
+}
+
+func (q *Queries) CompleteSearchJob(ctx context.Context, arg CompleteSearchJobParams) error {
+	_, err := q.db.Exec(ctx, completeSearchJob, arg.ID, arg.LeaseUntil)
 	return err
 }
 
@@ -84,7 +90,8 @@ const enqueueSearchJob = `-- name: EnqueueSearchJob :one
 INSERT INTO search_jobs (id, message_id, op)
 VALUES ($1, $2, $3)
 ON CONFLICT (message_id) WHERE status IN ('pending', 'processing') DO UPDATE SET
-    op = EXCLUDED.op, status = 'pending', next_attempt_at = now(), last_error = ''
+    op = EXCLUDED.op, status = 'pending', attempts = 0, lease_until = NULL,
+    next_attempt_at = now(), updated_at = now(), last_error = ''
 RETURNING id, message_id, op, status, attempts, next_attempt_at, lease_until, last_error, created_at, updated_at
 `
 
@@ -113,31 +120,40 @@ func (q *Queries) EnqueueSearchJob(ctx context.Context, arg EnqueueSearchJobPara
 }
 
 const failSearchJob = `-- name: FailSearchJob :exec
-UPDATE search_jobs SET status = 'pending', attempts = attempts + 1, last_error = $2, next_attempt_at = $3, lease_until = NULL, updated_at = now() WHERE id = $1
+UPDATE search_jobs SET status = 'pending', attempts = attempts + 1, last_error = $2, next_attempt_at = $3, lease_until = NULL, updated_at = now()
+WHERE id = $1 AND status = 'processing' AND lease_until = $4
 `
 
 type FailSearchJobParams struct {
-	ID            uuid.UUID `json:"id"`
-	LastError     string    `json:"last_error"`
-	NextAttemptAt time.Time `json:"next_attempt_at"`
+	ID            uuid.UUID  `json:"id"`
+	LastError     string     `json:"last_error"`
+	NextAttemptAt time.Time  `json:"next_attempt_at"`
+	LeaseUntil    *time.Time `json:"lease_until"`
 }
 
 func (q *Queries) FailSearchJob(ctx context.Context, arg FailSearchJobParams) error {
-	_, err := q.db.Exec(ctx, failSearchJob, arg.ID, arg.LastError, arg.NextAttemptAt)
+	_, err := q.db.Exec(ctx, failSearchJob,
+		arg.ID,
+		arg.LastError,
+		arg.NextAttemptAt,
+		arg.LeaseUntil,
+	)
 	return err
 }
 
 const giveUpSearchJob = `-- name: GiveUpSearchJob :exec
-UPDATE search_jobs SET status = 'failed', attempts = attempts + 1, last_error = $2, lease_until = NULL, updated_at = now() WHERE id = $1
+UPDATE search_jobs SET status = 'failed', attempts = attempts + 1, last_error = $2, lease_until = NULL, updated_at = now()
+WHERE id = $1 AND status = 'processing' AND lease_until = $3
 `
 
 type GiveUpSearchJobParams struct {
-	ID        uuid.UUID `json:"id"`
-	LastError string    `json:"last_error"`
+	ID         uuid.UUID  `json:"id"`
+	LastError  string     `json:"last_error"`
+	LeaseUntil *time.Time `json:"lease_until"`
 }
 
 func (q *Queries) GiveUpSearchJob(ctx context.Context, arg GiveUpSearchJobParams) error {
-	_, err := q.db.Exec(ctx, giveUpSearchJob, arg.ID, arg.LastError)
+	_, err := q.db.Exec(ctx, giveUpSearchJob, arg.ID, arg.LastError, arg.LeaseUntil)
 	return err
 }
 

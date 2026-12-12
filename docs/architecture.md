@@ -599,7 +599,7 @@ HTTP 层注意:
 - `search_jobs` 保存 `message_id`, `op`, `status`, `attempts`, `next_attempt_at`, `lease_until`, `last_error`; `op` 为 `index` 或 `delete`.
 - 同一 `message_id` 只保留一个未完成任务; 标志变化复用任务, 只更新可变字段, 不重复解析正文.
 - indexer 用 `FOR UPDATE SKIP LOCKED` 领取任务, 每 100 条或 500ms 提交一次 Bleve 批次.
-- 索引失败不回滚邮件入库. 任务按指数退避重试, 超过上限标记失败并通过指标和日志暴露.
+- 同一封邮件再次入队时旧租约失效，只有当前租约能完成任务或记录失败。索引失败不回滚邮件入库. 任务按指数退避重试, 超过上限标记失败并通过指标和日志暴露.
 - 标志和文件夹变更同样入队, 保证搜索过滤器不会长期落后.
 - 进程启动时把租约过期的任务重置为 `pending`.
 

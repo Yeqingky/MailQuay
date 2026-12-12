@@ -2,7 +2,8 @@
 INSERT INTO search_jobs (id, message_id, op)
 VALUES ($1, $2, $3)
 ON CONFLICT (message_id) WHERE status IN ('pending', 'processing') DO UPDATE SET
-    op = EXCLUDED.op, status = 'pending', next_attempt_at = now(), last_error = ''
+    op = EXCLUDED.op, status = 'pending', attempts = 0, lease_until = NULL,
+    next_attempt_at = now(), updated_at = now(), last_error = ''
 RETURNING *;
 
 -- name: ClaimSearchJobs :many
@@ -17,13 +18,16 @@ WHERE id IN (
 RETURNING *;
 
 -- name: CompleteSearchJob :exec
-DELETE FROM search_jobs WHERE id = $1;
+DELETE FROM search_jobs
+WHERE id = $1 AND status = 'processing' AND lease_until = $2;
 
 -- name: FailSearchJob :exec
-UPDATE search_jobs SET status = 'pending', attempts = attempts + 1, last_error = $2, next_attempt_at = $3, lease_until = NULL, updated_at = now() WHERE id = $1;
+UPDATE search_jobs SET status = 'pending', attempts = attempts + 1, last_error = $2, next_attempt_at = $3, lease_until = NULL, updated_at = now()
+WHERE id = $1 AND status = 'processing' AND lease_until = $4;
 
 -- name: GiveUpSearchJob :exec
-UPDATE search_jobs SET status = 'failed', attempts = attempts + 1, last_error = $2, lease_until = NULL, updated_at = now() WHERE id = $1;
+UPDATE search_jobs SET status = 'failed', attempts = attempts + 1, last_error = $2, lease_until = NULL, updated_at = now()
+WHERE id = $1 AND status = 'processing' AND lease_until = $3;
 
 -- name: ResetExpiredSearchJobs :exec
 UPDATE search_jobs SET status = 'pending', lease_until = NULL, updated_at = now()

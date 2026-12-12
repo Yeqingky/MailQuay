@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/Yeqingky/MailQuay/internal/events"
 	"github.com/Yeqingky/MailQuay/internal/mime"
@@ -87,12 +89,13 @@ func (i *Indexer) processBatch(ctx context.Context) (int, error) {
 	i.startTask(ctx, len(jobs))
 	var docs []search.Document
 	var deletes []string
-	var doneIDs []uuid.UUID
+	var completed []sqlcgen.CompleteSearchJobParams
 	for _, job := range jobs {
+		claim := sqlcgen.CompleteSearchJobParams{ID: job.ID, LeaseUntil: job.LeaseUntil}
 		switch job.Op {
 		case "delete":
 			deletes = append(deletes, job.MessageID.String())
-			doneIDs = append(doneIDs, job.ID)
+			completed = append(completed, claim)
 		case "index":
 			msg, err := i.store.GetMessage(ctx, job.MessageID)
 			if err == nil {
@@ -102,12 +105,20 @@ func (i *Indexer) processBatch(ctx context.Context) (int, error) {
 					continue
 				}
 				docs = append(docs, doc)
-				doneIDs = append(doneIDs, job.ID)
+				completed = append(completed, claim)
+				continue
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				i.retryJob(ctx, job, err)
 				continue
 			}
 			archive, archErr := i.store.GetArchive(ctx, job.MessageID)
+			if archErr != nil && !errors.Is(archErr, pgx.ErrNoRows) {
+				i.retryJob(ctx, job, archErr)
+				continue
+			}
 			if archErr != nil {
-				doneIDs = append(doneIDs, job.ID)
+				completed = append(completed, claim)
 				continue
 			}
 			doc, err := i.documentForArchive(ctx, archive)
@@ -116,9 +127,9 @@ func (i *Indexer) processBatch(ctx context.Context) (int, error) {
 				continue
 			}
 			docs = append(docs, doc)
-			doneIDs = append(doneIDs, job.ID)
+			completed = append(completed, claim)
 		default:
-			doneIDs = append(doneIDs, job.ID)
+			completed = append(completed, claim)
 		}
 	}
 	if len(deletes) > 0 {
@@ -141,10 +152,12 @@ func (i *Indexer) processBatch(ctx context.Context) (int, error) {
 			return 0, err
 		}
 	}
-	for _, id := range doneIDs {
-		_ = i.store.CompleteSearchJob(ctx, id)
+	for _, claim := range completed {
+		if err := i.store.CompleteSearchJob(ctx, claim); err != nil {
+			return 0, err
+		}
 	}
-	i.advanceTask(ctx, len(doneIDs))
+	i.advanceTask(ctx, len(completed))
 	return len(jobs), nil
 }
 
@@ -237,12 +250,12 @@ func (i *Indexer) publishTaskID(ctx context.Context, id uuid.UUID) {
 func (i *Indexer) retryJob(ctx context.Context, job sqlcgen.SearchJob, cause error) {
 	attempts := int(job.Attempts) + 1
 	if attempts >= 10 {
-		_ = i.store.GiveUpSearchJob(ctx, sqlcgen.GiveUpSearchJobParams{ID: job.ID, LastError: cause.Error()})
+		_ = i.store.GiveUpSearchJob(ctx, sqlcgen.GiveUpSearchJobParams{ID: job.ID, LeaseUntil: job.LeaseUntil, LastError: cause.Error()})
 		i.log.Error("search job failed permanently", "message", job.MessageID, "error", cause)
 		return
 	}
 	next := time.Now().UTC().Add(platform.Backoff(attempts, 10*time.Second, 10*time.Minute))
-	_ = i.store.FailSearchJob(ctx, sqlcgen.FailSearchJobParams{ID: job.ID, LastError: cause.Error(), NextAttemptAt: next})
+	_ = i.store.FailSearchJob(ctx, sqlcgen.FailSearchJobParams{ID: job.ID, LeaseUntil: job.LeaseUntil, LastError: cause.Error(), NextAttemptAt: next})
 }
 
 func (i *Indexer) documentForMessage(ctx context.Context, msg sqlcgen.Message) (search.Document, error) {
