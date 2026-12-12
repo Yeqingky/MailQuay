@@ -45,7 +45,6 @@ interface MailFormState {
   sentSyncMode: NonNullable<SettingsUpdate['sentSyncMode']>;
   draftSyncMode: NonNullable<SettingsUpdate['draftSyncMode']>;
   draftPullIntervalSeconds: number;
-  draftPushDelaySeconds: number;
   composeWindowMode: NonNullable<SettingsUpdate['composeWindowMode']>;
   sendRetryLimit: number;
 }
@@ -63,7 +62,6 @@ const EMPTY: MailFormState = {
   sentSyncMode: 'pull',
   draftSyncMode: 'pull',
   draftPullIntervalSeconds: 60,
-  draftPushDelaySeconds: 30,
   composeWindowMode: 'new_window',
   sendRetryLimit: 3,
 };
@@ -91,7 +89,6 @@ export function MailSettingsPage() {
       sentSyncMode: settings.sentSyncMode,
       draftSyncMode: settings.draftSyncMode,
       draftPullIntervalSeconds: settings.draftPullIntervalSeconds,
-      draftPushDelaySeconds: settings.draftPushDelaySeconds,
       composeWindowMode: settings.composeWindowMode,
       sendRetryLimit: settings.sendRetryLimit,
     });
@@ -180,13 +177,6 @@ export function MailSettingsPage() {
       });
       return;
     }
-    if (form.draftPushDelaySeconds < 10 || form.draftPushDelaySeconds > 600) {
-      toast(t('common.saveFailed'), {
-        description: `${t('settings.mail.draftPushDelay')}: 10–600`,
-        variant: 'destructive',
-      });
-      return;
-    }
     if (form.sendRetryLimit < 0 || form.sendRetryLimit > 10) {
       toast(t('common.saveFailed'), {
         description: `${t('settings.mail.sendRetryLimit')}: 0–10`,
@@ -207,7 +197,6 @@ export function MailSettingsPage() {
       sentSyncMode: form.sentSyncMode,
       draftSyncMode: form.draftSyncMode,
       draftPullIntervalSeconds: form.draftPullIntervalSeconds,
-      draftPushDelaySeconds: form.draftPushDelaySeconds,
       composeWindowMode: form.composeWindowMode,
       sendRetryLimit: form.sendRetryLimit,
     });
@@ -493,7 +482,7 @@ export function MailSettingsPage() {
               onValueChange={(value) =>
                 update(
                   'draftSyncMode',
-                  value === 'local' || value === 'mirror' ? value : 'pull',
+                  value === 'local' ? 'local' : 'pull',
                 )
               }
             >
@@ -503,7 +492,6 @@ export function MailSettingsPage() {
               <SelectContent>
                 <SelectItem value="local">{t('settings.mail.draftSyncOptions.local')}</SelectItem>
                 <SelectItem value="pull">{t('settings.mail.draftSyncOptions.pull')}</SelectItem>
-                <SelectItem value="mirror">{t('settings.mail.draftSyncOptions.mirror')}</SelectItem>
               </SelectContent>
             </Select>
           }
@@ -522,22 +510,6 @@ export function MailSettingsPage() {
               onChange={(event) =>
                 update('draftPullIntervalSeconds', Number(event.target.value))
               }
-              className="w-28"
-            />
-          }
-        />
-        <SettingsDivider />
-        <SettingsRow
-          title={t('settings.mail.draftPushDelay')}
-          htmlFor="mail-draft-push"
-          control={
-            <Input
-              id="mail-draft-push"
-              type="number"
-              min={10}
-              max={600}
-              value={form.draftPushDelaySeconds}
-              onChange={(event) => update('draftPushDelaySeconds', Number(event.target.value))}
               className="w-28"
             />
           }

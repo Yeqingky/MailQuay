@@ -9,14 +9,13 @@ func TestValidateDraftAndTimezone(t *testing.T) {
 		ok    bool
 	}{
 		{"defaults", func(*Values) {}, true},
+		{"reject upstream draft writes", func(v *Values) { v.DraftSyncMode = "mirror" }, false},
 		{"valid timezone", func(v *Values) { v.Timezone = "Europe/Berlin" }, true},
 		{"empty timezone", func(v *Values) { v.Timezone = "" }, false},
 		{"unknown timezone", func(v *Values) { v.Timezone = "Mars/Olympus" }, false},
 		{"negative draft pull interval", func(v *Values) { v.DraftPullIntervalSeconds = -1 }, false},
 		{"tiny draft pull interval", func(v *Values) { v.DraftPullIntervalSeconds = 1 }, false},
 		{"huge draft pull interval", func(v *Values) { v.DraftPullIntervalSeconds = 1 << 20 }, false},
-		{"negative draft push delay", func(v *Values) { v.DraftPushDelaySeconds = -30 }, false},
-		{"huge draft push delay", func(v *Values) { v.DraftPushDelaySeconds = 86400 }, false},
 	}
 	for _, tc := range cases {
 		values := Defaults()

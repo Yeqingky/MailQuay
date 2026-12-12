@@ -264,7 +264,6 @@ func (a *App) Run(ctx context.Context) error {
 	go a.indexer.Run(indexCtx)
 	go a.compose.Run(ctx)
 	go a.push.Run(ctx, a.hub)
-	go a.composeDraftPusher(ctx)
 	go a.cleanupLoop(ctx)
 
 	errCh := make(chan error, 1)
@@ -285,19 +284,6 @@ func (a *App) Run(ctx context.Context) error {
 	_ = a.server.Shutdown(shutdownCtx)
 	a.Close()
 	return nil
-}
-
-func (a *App) composeDraftPusher(ctx context.Context) {
-	ticker := time.NewTicker(30 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			a.compose.PushDrafts(ctx)
-		}
-	}
 }
 
 func (a *App) cleanupLoop(ctx context.Context) {

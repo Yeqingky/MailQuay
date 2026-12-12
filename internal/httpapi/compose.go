@@ -120,19 +120,6 @@ func (s *Server) DeleteDraft(w http.ResponseWriter, r *http.Request, id openapiU
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) SyncDraft(w http.ResponseWriter, r *http.Request, id openapiUUID) {
-	draftID, ok := toUUID(id)
-	if !ok {
-		s.error(w, r, http.StatusBadRequest, "invalid_id", "Invalid draft id.")
-		return
-	}
-	if err := s.compose.SyncDraft(r.Context(), draftID); err != nil {
-		s.error(w, r, http.StatusBadGateway, "draft_sync_failed", s.safeMessage(r, err, "The draft could not be synced."))
-		return
-	}
-	w.WriteHeader(http.StatusAccepted)
-}
-
 func (s *Server) SendMessage(w http.ResponseWriter, r *http.Request) {
 	var body oapi.SendRequest
 	if err := decodeJSON(r, &body); err != nil {

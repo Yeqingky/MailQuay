@@ -8,7 +8,6 @@ package sqlcgen
 import (
 	"context"
 	"encoding/json"
-	"time"
 
 	"github.com/google/uuid"
 )
@@ -172,50 +171,6 @@ func (q *Queries) ListDrafts(ctx context.Context, arg ListDraftsParams) ([]Draft
 	return items, nil
 }
 
-const listDraftsToPush = `-- name: ListDraftsToPush :many
-SELECT id, account_id, in_reply_to, headers, body_text, body_html, attachments, revision, content_hash, origin, remote_uid, remote_uidvalidity, sync_state, conflict_of, status, sent_message_id, last_error, created_at, updated_at FROM drafts WHERE sync_state = 'local' AND status = 'editing' AND updated_at < $1
-`
-
-func (q *Queries) ListDraftsToPush(ctx context.Context, updatedAt time.Time) ([]Draft, error) {
-	rows, err := q.db.Query(ctx, listDraftsToPush, updatedAt)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []Draft
-	for rows.Next() {
-		var i Draft
-		if err := rows.Scan(
-			&i.ID,
-			&i.AccountID,
-			&i.InReplyTo,
-			&i.Headers,
-			&i.BodyText,
-			&i.BodyHtml,
-			&i.Attachments,
-			&i.Revision,
-			&i.ContentHash,
-			&i.Origin,
-			&i.RemoteUid,
-			&i.RemoteUidvalidity,
-			&i.SyncState,
-			&i.ConflictOf,
-			&i.Status,
-			&i.SentMessageID,
-			&i.LastError,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const reserveDraft = `-- name: ReserveDraft :execrows
 UPDATE drafts SET status='sending', last_error='', updated_at=now()
 WHERE id=$1 AND account_id=$2 AND revision=$3 AND status IN ('editing','failed')
@@ -233,29 +188,6 @@ func (q *Queries) ReserveDraft(ctx context.Context, arg ReserveDraftParams) (int
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const setDraftRemote = `-- name: SetDraftRemote :exec
-UPDATE drafts SET remote_uid = $2, remote_uidvalidity = $3, sync_state = CASE WHEN revision=$5 THEN $4 ELSE sync_state END, updated_at = now() WHERE id = $1
-`
-
-type SetDraftRemoteParams struct {
-	ID                uuid.UUID `json:"id"`
-	RemoteUid         *int64    `json:"remote_uid"`
-	RemoteUidvalidity *int64    `json:"remote_uidvalidity"`
-	SyncState         string    `json:"sync_state"`
-	Revision          int32     `json:"revision"`
-}
-
-func (q *Queries) SetDraftRemote(ctx context.Context, arg SetDraftRemoteParams) error {
-	_, err := q.db.Exec(ctx, setDraftRemote,
-		arg.ID,
-		arg.RemoteUid,
-		arg.RemoteUidvalidity,
-		arg.SyncState,
-		arg.Revision,
-	)
-	return err
 }
 
 const setDraftSent = `-- name: SetDraftSent :exec
@@ -306,7 +238,7 @@ UPDATE drafts SET in_reply_to = $2, account_id = $9,
     remote_uid = CASE WHEN account_id=$9 THEN remote_uid END,
     remote_uidvalidity = CASE WHEN account_id=$9 THEN remote_uidvalidity END,
     headers = $3, body_text = $4, body_html = $5, attachments = $6,
-    revision = revision + 1, content_hash = $7, status = 'editing', sync_state = CASE WHEN account_id=$9 AND content_hash=$7 AND sync_state='pushed' THEN 'pushed' ELSE 'local' END, last_error = '', updated_at = now()
+    revision = revision + 1, content_hash = $7, status = 'editing', sync_state = 'local', last_error = '', updated_at = now()
 WHERE drafts.id = $1 AND revision = $8 AND drafts.status NOT IN ('sent','copy_failed')
   AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.draft_id=drafts.id AND o.status='sending')
 RETURNING id, account_id, in_reply_to, headers, body_text, body_html, attachments, revision, content_hash, origin, remote_uid, remote_uidvalidity, sync_state, conflict_of, status, sent_message_id, last_error, created_at, updated_at

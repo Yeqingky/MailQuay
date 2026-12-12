@@ -620,24 +620,6 @@ export interface paths {
         patch: operations["updateDraft"];
         trace?: never;
     };
-    "/drafts/{id}/sync": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["syncDraft"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/outbox": {
         parameters: {
             query?: never;
@@ -1491,9 +1473,8 @@ export interface components {
             /** @enum {string} */
             sentSyncMode: "pull" | "off";
             /** @enum {string} */
-            draftSyncMode: "local" | "pull" | "mirror";
+            draftSyncMode: "local" | "pull";
             draftPullIntervalSeconds: number;
-            draftPushDelaySeconds: number;
             /** @enum {string} */
             composeWindowMode: "in_app" | "new_window";
             sendRetryLimit: number;
@@ -1541,9 +1522,8 @@ export interface components {
             /** @enum {string} */
             sentSyncMode?: "pull" | "off";
             /** @enum {string} */
-            draftSyncMode?: "local" | "pull" | "mirror";
+            draftSyncMode?: "local" | "pull";
             draftPullIntervalSeconds?: number;
-            draftPushDelaySeconds?: number;
             /** @enum {string} */
             composeWindowMode?: "in_app" | "new_window";
             sendRetryLimit?: number;
@@ -2840,28 +2820,6 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
-        };
-    };
-    syncDraft: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Draft sync requested. */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            401: components["responses"]["Unauthorized"];
-            404: components["responses"]["NotFound"];
         };
     };
     listOutbox: {

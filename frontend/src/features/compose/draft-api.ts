@@ -36,12 +36,6 @@ export async function deleteDraft(id: string): Promise<void> {
   unwrap(result);
 }
 
-export async function syncDraft(id: string): Promise<void> {
-  const result = await api.POST('/drafts/{id}/sync', { params: { path: { id } } });
-  if (result.response.ok) return;
-  unwrap(result);
-}
-
 export async function uploadAttachment(file: File): Promise<UploadedAttachment> {
   // openapi-typescript models multipart binary fields as string; the serializer
   // replaces that representation with the actual File inside FormData.

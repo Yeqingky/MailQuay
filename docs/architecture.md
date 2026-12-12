@@ -374,7 +374,7 @@ sequenceDiagram
 | 全局 | 全部收件 | virtual | 收件箱, 垃圾邮件和自定义文件夹的并集, 排除 Sent/Drafts/Trash | 只读 |
 | 全局 | 未读 | virtual | 同上, `unread=true` | 只读 |
 | 全局 | 已发送 | server `\Sent` | 所有账号的 Sent | pull-only, 全局开关 |
-| 全局 | 草稿 | local + remote | `drafts`, 远端 `\Drafts` | 本地保存; 默认拉取, 可选镜像 |
+| 全局 | 草稿 | local + remote | `drafts`, 远端 `\Drafts` | 本地保存; 默认只读拉取 |
 | 全局 | 已删除 | server `\Trash` | 所有账号的 Trash | 只读或按文件夹策略 |
 | 全局 | 已标记 | virtual | `messages.local_flag` | 本地, 无标记时隐藏 |
 | 全局 | 本地归档 | local | `local_archives` | 独立本地存储 |
@@ -397,12 +397,10 @@ sequenceDiagram
 - Sent 只拉取, 不回写标志, 移动和删除. 全局 `sent_sync_mode=pull|off`, 默认 `pull`. 发送副本由 `sent_copy_mode=auto|append|none` 控制: 默认 `auto`, 可按账号覆盖. 检查失败进入 copy_failed. 若服务端延迟保存或重写 Message-ID, 可选择 none 交由服务商保存.
 - 发件队列只对应 outbox, 不是 IMAP 文件夹; 排队, 发送中和失败的记录以发送任务出现在任务中心, 失败可重试.
 - 草稿默认存在 PostgreSQL; 本地自动保存使用 2 秒防抖, 最长 10 秒, 前端只提交发生变化的草稿.
-- `draft_sync_mode=local|pull|mirror`, 默认 `pull`:
+- `draft_sync_mode=local|pull`, 默认 `pull`:
   - `local`: 只使用 MailQuay 草稿, 不访问远端 Drafts.
   - `pull`: 打开草稿夹, 手动刷新, 或草稿夹可见时每 60 秒拉取远端 `\Drafts`; 不写上游.
-  - `mirror`: 在 `pull` 基础上, 本地草稿停止输入 30 秒, 关闭写邮件窗口或手动保存时推送; 内容哈希未变不重复 `APPEND`.
-- 推送使用 `APPEND` 加 `\Draft`; 更新已有远端草稿时优先移动或替换, 不在每次按键或每 10 秒写上游.
-- 发送后本地草稿移入已发送, 按 `sent_copy_mode` 同步远端 Sent; 关联远端草稿优先移动到 Sent, 服务端不支持移动时保留并通知, 不静默删除.
+- 发送后本地草稿移入已发送, 按 `sent_copy_mode` 同步远端 Sent; 本地草稿的编辑与发送都不修改上游 Drafts.
 - 远端草稿导入为独立本地草稿; 冲突时本地优先, 远端版本保留为冲突副本, 不静默覆盖.
 - 上游 `\Drafts` 不直接出现在侧边栏, 只通过草稿夹同步.
 - 标记是 MailQuay 本地字段, 不导入也不回写 IMAP `\Flagged`. 没有标记邮件时隐藏入口.
@@ -444,7 +442,7 @@ sequenceDiagram
 - 每账号 IMAP 连接硬上限为 5: 一条常驻 INBOX IDLE 监听连接, 其余 4 条为按需工作连接.
 - 工作连接由 `internal/mailsession` 管理, 有等待工作时才新建, 成功后复用, 出错或关闭后丢弃; 空闲超时默认 10 分钟. 复用前通过 `NOOP` 检查连接有效.
 - IDLE 每 25 分钟主动结束并重入, 不发送定时 `NOOP`. 不支持 IDLE 时退回周期同步.
-- 每账号的同步, 远端操作和草稿追加仍通过同一 mutation 门串行; 手动和自动同步都进入调度器, 同文件夹请求合并. 正文拉取是只读操作, 可使用其他工作连接. 连接数错误时降低该账号的工作连接上限并退避.
+- 每账号的同步, 远端操作和已发送副本追加仍通过同一 mutation 门串行; 手动和自动同步都进入调度器, 同文件夹请求合并. 正文拉取是只读操作, 可使用其他工作连接. 连接数错误时降低该账号的工作连接上限并退避.
 - 启用自动重连时, 一轮同步中连接断开后立即丢弃死连接, 按随机指数退避重试一次; 重试成功不保留文件夹错误.
 - 单条连接内也不连续轰炸: 信封每批默认 50 封, 由设置 `envelope_batch_size` 控制, 批间至少 200ms; 后台正文每次 `FETCH` 前至少 200ms.
 

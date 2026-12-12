@@ -390,7 +390,7 @@ frontend/
 - 同步与存储页面提供邮件列表行为开关: `remove_read_immediately` 默认关闭, `prepend_new_messages` 默认开启; 阅读窗格按选中邮件 ID 独立取正文, 列表过滤或实时更新不清空正文.
 - 邮箱账号编辑窗口包含显示名称, 默认发信名称和默认 Reply-To; 默认发信名称留空时使用显示名称, 默认 Reply-To 留空时使用发件人邮箱.
 - 邮箱账号页面的删除对话框说明异步清理范围和标记邮件保留规则.
-- 发送与草稿页面控制已发送拉取开关, 草稿同步模式 (`local`/`pull`/`mirror`), 拉取间隔, 推送延迟, 写邮件窗口形态 (`in_app`/`new_window`) 和自动重试次数.
+- 发送与草稿页面控制已发送拉取开关, 草稿同步模式 (`local`/`pull`), 拉取间隔, 写邮件窗口形态 (`in_app`/`new_window`) 和自动重试次数.
 - 自动重试次数设置 `send_retry_limit` 默认 3, 范围 0-10; 永久错误不重试.
 - 草稿本地自动保存 2 秒防抖, 最长 10 秒; 输入过程中不调用远端 IMAP.
 - 性能与并发页面显示检测到的 CPU, 内存和 cgroup 版本, 以及同步并发, 拉取并发和信封批大小.
@@ -585,7 +585,6 @@ frontend/
 | `GET` | `/drafts/{id}` | 草稿详情 |
 | `PATCH` | `/drafts/{id}` | 保存草稿, 校验 `revision`, `accountId` 和可选 `replyTo` |
 | `DELETE` | `/drafts/{id}` | 删除草稿 |
-| `POST` | `/drafts/{id}/sync` | 手动推送或拉取单个草稿 |
 | `POST` | `/sync` | 触发所有开启同步的账号立即同步 |
 | `POST` | `/accounts/{id}/sync` | 触发单个账号立即同步 |
 | `POST` | `/mailboxes/{id}/sync` | 触发文件夹所属账号立即同步 |

@@ -59,7 +59,6 @@ func mapSettings(snap settings.Snapshot) oapi.Settings {
 		SentSyncMode:                    oapi.SettingsSentSyncMode(v.SentSyncMode),
 		DraftSyncMode:                   oapi.SettingsDraftSyncMode(v.DraftSyncMode),
 		DraftPullIntervalSeconds:        v.DraftPullIntervalSeconds,
-		DraftPushDelaySeconds:           v.DraftPushDelaySeconds,
 		ComposeWindowMode:               oapi.SettingsComposeWindowMode(v.ComposeWindowMode),
 		SendRetryLimit:                  v.SendRetryLimit,
 		NetworkAvatars:                  v.NetworkAvatars,

@@ -385,15 +385,6 @@ func (s *Service) Reschedule(ctx context.Context, id uuid.UUID, scheduledAt time
 	return outbox, nil
 }
 
-// SyncDraft pushes a draft to the remote Drafts folder when mirroring is enabled.
-func (s *Service) SyncDraft(ctx context.Context, id uuid.UUID) error {
-	draft, err := s.Get(ctx, id)
-	if err != nil {
-		return err
-	}
-	return s.pushDraft(ctx, draft)
-}
-
 func (s *Service) validateAccount(ctx context.Context, accountID uuid.UUID) error {
 	if accountID == uuid.Nil {
 		return errors.New("accountId is required")

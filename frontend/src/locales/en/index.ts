@@ -798,10 +798,8 @@ const en = {
       draftSyncOptions: {
         local: 'Local only',
         pull: 'Pull remote drafts',
-        mirror: 'Mirror to server',
       },
       draftPullInterval: 'Draft pull interval (seconds)',
-      draftPushDelay: 'Draft push delay (seconds)',
       composeWindowMode: 'Compose window',
       composeOptions: {
         in_app: 'In-app overlay',

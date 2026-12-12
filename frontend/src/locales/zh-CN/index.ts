@@ -788,10 +788,8 @@ const zhCN = {
       draftSyncOptions: {
         local: '仅本地',
         pull: '拉取远端草稿',
-        mirror: '镜像到服务器',
       },
       draftPullInterval: '草稿拉取间隔 (秒)',
-      draftPushDelay: '草稿推送延迟 (秒)',
       composeWindowMode: '写邮件窗口',
       composeOptions: {
         in_app: '应用内浮层',

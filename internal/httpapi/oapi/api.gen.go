@@ -269,9 +269,8 @@ const (
 
 // Defines values for SettingsDraftSyncMode.
 const (
-	SettingsDraftSyncModeLocal  SettingsDraftSyncMode = "local"
-	SettingsDraftSyncModeMirror SettingsDraftSyncMode = "mirror"
-	SettingsDraftSyncModePull   SettingsDraftSyncMode = "pull"
+	SettingsDraftSyncModeLocal SettingsDraftSyncMode = "local"
+	SettingsDraftSyncModePull  SettingsDraftSyncMode = "pull"
 )
 
 // Defines values for SettingsLanguage.
@@ -319,9 +318,8 @@ const (
 
 // Defines values for SettingsUpdateDraftSyncMode.
 const (
-	SettingsUpdateDraftSyncModeLocal  SettingsUpdateDraftSyncMode = "local"
-	SettingsUpdateDraftSyncModeMirror SettingsUpdateDraftSyncMode = "mirror"
-	SettingsUpdateDraftSyncModePull   SettingsUpdateDraftSyncMode = "pull"
+	SettingsUpdateDraftSyncModeLocal SettingsUpdateDraftSyncMode = "local"
+	SettingsUpdateDraftSyncModePull  SettingsUpdateDraftSyncMode = "pull"
 )
 
 // Defines values for SettingsUpdateLanguage.
@@ -984,7 +982,6 @@ type Settings struct {
 	DefaultDownloadScope            SettingsDefaultDownloadScope    `json:"defaultDownloadScope"`
 	DefaultInitialSyncRange         SettingsDefaultInitialSyncRange `json:"defaultInitialSyncRange"`
 	DraftPullIntervalSeconds        int                             `json:"draftPullIntervalSeconds"`
-	DraftPushDelaySeconds           int                             `json:"draftPushDelaySeconds"`
 	DraftSyncMode                   SettingsDraftSyncMode           `json:"draftSyncMode"`
 	EnvelopeBatchSize               int                             `json:"envelopeBatchSize"`
 	GoogleClientId                  string                          `json:"googleClientId"`
@@ -1049,7 +1046,6 @@ type SettingsUpdate struct {
 	DefaultDownloadScope            *SettingsUpdateDefaultDownloadScope    `json:"defaultDownloadScope,omitempty"`
 	DefaultInitialSyncRange         *SettingsUpdateDefaultInitialSyncRange `json:"defaultInitialSyncRange,omitempty"`
 	DraftPullIntervalSeconds        *int                                   `json:"draftPullIntervalSeconds,omitempty"`
-	DraftPushDelaySeconds           *int                                   `json:"draftPushDelaySeconds,omitempty"`
 	DraftSyncMode                   *SettingsUpdateDraftSyncMode           `json:"draftSyncMode,omitempty"`
 	EnvelopeBatchSize               *int                                   `json:"envelopeBatchSize,omitempty"`
 	FetchConcurrency                *int                                   `json:"fetchConcurrency,omitempty"`
@@ -1442,9 +1438,6 @@ type ServerInterface interface {
 	// (PATCH /drafts/{id})
 	UpdateDraft(w http.ResponseWriter, r *http.Request, id openapi_types.UUID)
 
-	// (POST /drafts/{id}/sync)
-	SyncDraft(w http.ResponseWriter, r *http.Request, id openapi_types.UUID)
-
 	// (GET /events)
 	StreamEvents(w http.ResponseWriter, r *http.Request, params StreamEventsParams)
 
@@ -1715,11 +1708,6 @@ func (_ Unimplemented) GetDraft(w http.ResponseWriter, r *http.Request, id opena
 
 // (PATCH /drafts/{id})
 func (_ Unimplemented) UpdateDraft(w http.ResponseWriter, r *http.Request, id openapi_types.UUID) {
-	w.WriteHeader(http.StatusNotImplemented)
-}
-
-// (POST /drafts/{id}/sync)
-func (_ Unimplemented) SyncDraft(w http.ResponseWriter, r *http.Request, id openapi_types.UUID) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -2559,31 +2547,6 @@ func (siw *ServerInterfaceWrapper) UpdateDraft(w http.ResponseWriter, r *http.Re
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.UpdateDraft(w, r, id)
-	}))
-
-	for _, middleware := range siw.HandlerMiddlewares {
-		handler = middleware(handler)
-	}
-
-	handler.ServeHTTP(w, r)
-}
-
-// SyncDraft operation middleware
-func (siw *ServerInterfaceWrapper) SyncDraft(w http.ResponseWriter, r *http.Request) {
-
-	var err error
-
-	// ------------- Path parameter "id" -------------
-	var id openapi_types.UUID
-
-	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true})
-	if err != nil {
-		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
-		return
-	}
-
-	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.SyncDraft(w, r, id)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -3871,9 +3834,6 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Patch(options.BaseURL+"/drafts/{id}", wrapper.UpdateDraft)
-	})
-	r.Group(func(r chi.Router) {
-		r.Post(options.BaseURL+"/drafts/{id}/sync", wrapper.SyncDraft)
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/events", wrapper.StreamEvents)

@@ -31,7 +31,6 @@ type Values struct {
 	SentSyncMode                    string `json:"sentSyncMode"`
 	DraftSyncMode                   string `json:"draftSyncMode"`
 	DraftPullIntervalSeconds        int    `json:"draftPullIntervalSeconds"`
-	DraftPushDelaySeconds           int    `json:"draftPushDelaySeconds"`
 	ComposeWindowMode               string `json:"composeWindowMode"`
 	SendRetryLimit                  int    `json:"sendRetryLimit"`
 	NetworkAvatars                  bool   `json:"networkAvatars"`
@@ -112,7 +111,6 @@ func Defaults() Values {
 		SentSyncMode:                    "pull",
 		DraftSyncMode:                   "pull",
 		DraftPullIntervalSeconds:        60,
-		DraftPushDelaySeconds:           30,
 		ComposeWindowMode:               "new_window",
 		SendRetryLimit:                  3,
 		NetworkAvatars:                  true,
@@ -479,8 +477,6 @@ func decodeInto(key string, raw json.RawMessage, v *Values) error {
 		return json.Unmarshal(raw, &v.DraftSyncMode)
 	case "draft_pull_interval_seconds":
 		return json.Unmarshal(raw, &v.DraftPullIntervalSeconds)
-	case "draft_push_delay_seconds":
-		return json.Unmarshal(raw, &v.DraftPushDelaySeconds)
 	case "compose_window_mode":
 		return json.Unmarshal(raw, &v.ComposeWindowMode)
 	case "send_retry_limit":
@@ -563,8 +559,6 @@ func setField(key string, raw json.RawMessage, v *Values) error {
 		return json.Unmarshal(raw, &v.DraftSyncMode)
 	case "draft_pull_interval_seconds":
 		return json.Unmarshal(raw, &v.DraftPullIntervalSeconds)
-	case "draft_push_delay_seconds":
-		return json.Unmarshal(raw, &v.DraftPushDelaySeconds)
 	case "compose_window_mode":
 		return json.Unmarshal(raw, &v.ComposeWindowMode)
 	case "send_retry_limit":
@@ -647,8 +641,6 @@ func fieldValue(key string, v Values) (any, error) {
 		return v.DraftSyncMode, nil
 	case "draft_pull_interval_seconds":
 		return v.DraftPullIntervalSeconds, nil
-	case "draft_push_delay_seconds":
-		return v.DraftPushDelaySeconds, nil
 	case "compose_window_mode":
 		return v.ComposeWindowMode, nil
 	case "send_retry_limit":
@@ -731,7 +723,7 @@ func validate(v Values) error {
 	if v.SentSyncMode != "pull" && v.SentSyncMode != "off" {
 		return errors.New("invalid sentSyncMode")
 	}
-	if v.DraftSyncMode != "local" && v.DraftSyncMode != "pull" && v.DraftSyncMode != "mirror" {
+	if v.DraftSyncMode != "local" && v.DraftSyncMode != "pull" {
 		return errors.New("invalid draftSyncMode")
 	}
 	if v.ComposeWindowMode != "in_app" && v.ComposeWindowMode != "new_window" {
@@ -764,9 +756,6 @@ func validate(v Values) error {
 	}
 	if v.DraftPullIntervalSeconds < 30 || v.DraftPullIntervalSeconds > 86400 {
 		return errors.New("draftPullIntervalSeconds must be 30-86400")
-	}
-	if v.DraftPushDelaySeconds < 0 || v.DraftPushDelaySeconds > 3600 {
-		return errors.New("draftPushDelaySeconds must be 0-3600")
 	}
 	if v.Timezone == "" {
 		return errors.New("timezone must not be empty")
