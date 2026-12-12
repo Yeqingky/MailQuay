@@ -169,7 +169,7 @@ func TestIMAPInitialSyncAndBodyFetch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(body.HTML, "cid:logo") || len(body.Attachments) != 2 {
+		if !strings.Contains(body.HTML, "café") || !strings.Contains(body.HTML, "cid:logo") || len(body.Attachments) != 2 {
 			t.Fatalf("partial MIME: %+v", body)
 		}
 		stored, err := st.GetMessage(ctx, row.ID)
@@ -273,9 +273,10 @@ Content-Type: multipart/mixed; boundary="mixed"
 Content-Type: multipart/related; boundary="related"
 
 --related
-Content-Type: text/html; charset=utf-8
+Content-Type: text/html; charset=iso-8859-1
+Content-Transfer-Encoding: quoted-printable
 
-<html><body>second body<img src="cid:logo" alt="logo"></body></html>
+<html><body>second body caf=E9<img src=3D"cid:logo" alt=3D"logo"></body></html>
 --related
 Content-Type: image/png
 Content-ID: <logo>

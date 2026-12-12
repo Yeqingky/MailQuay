@@ -251,7 +251,7 @@ IDLE 连接:
 
 正文缓存:
 
-- IMAP `full_no_attachments` 使用 BODYSTRUCTURE 和分段 BODY.PEEK 获取正文与 CID 图片, 省略普通附件时展示用 MIME 存入 `body_sha256` 对应的 blob, 保留附件路径和传输大小. 单独下载时按路径获取, 下载原文和归档使用完整 MIME. 重试前校验 UIDVALIDITY.
+- IMAP `full_no_attachments` 使用 BODYSTRUCTURE（缺失时再请求基础 BODY 结构）和分段 BODY.PEEK 获取正文与 CID 图片, 省略普通附件时展示用 MIME 存入 `body_sha256` 对应的 blob, 保留附件路径和传输大小. 单独下载时按路径获取, 下载原文和归档使用完整 MIME. 重试前校验 UIDVALIDITY.
 - `full_no_attachments` 的后台正文预取单封上限 2 MiB; 超过上限的邮件按需拉取, 不阻塞初始同步.
 - `headers` 不预取正文; 搜索只覆盖主题和地址.
 - `full_with_attachments` 预取附件, 单个附件仍受 25 MiB 上限约束.

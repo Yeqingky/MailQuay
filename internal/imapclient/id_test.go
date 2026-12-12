@@ -84,6 +84,14 @@ func (s *scriptServer) serve() {
 			} else {
 				_, _ = fmt.Fprintf(conn, "* ID NIL\r\n%s OK ID completed\r\n", tag)
 			}
+		case "UID":
+			// Simulate a server omitting extended BODYSTRUCTURE but returning BODY.
+			if strings.Contains(line, "BODY.PEEK[]") {
+				_, _ = fmt.Fprint(conn, "* 1 FETCH (UID 1 BODY[] {4}\r\nmail)\r\n")
+			} else if !strings.Contains(line, "BODYSTRUCTURE") && strings.Contains(line, "BODY") {
+				_, _ = fmt.Fprint(conn, "* 1 FETCH (UID 1 BODY (\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" 4 1))\r\n")
+			}
+			_, _ = fmt.Fprintf(conn, "%s OK FETCH completed\r\n", tag)
 		case "LOGOUT":
 			_, _ = fmt.Fprintf(conn, "* BYE closing\r\n%s OK LOGOUT completed\r\n", tag)
 		default:
@@ -173,5 +181,17 @@ func TestDialToleratesRejectedID(t *testing.T) {
 	}
 	if id := commandIndex(srv.commands(), "ID"); id < 0 {
 		t.Fatal("ID command was not attempted")
+	}
+}
+
+func TestFetchBodyPartsWithoutExtendedStructure(t *testing.T) {
+	srv := startScriptServer(t, false, "IMAP4rev1")
+	client := dialScriptServer(t, srv)
+	raw, sizes, err := client.FetchBodyParts(t.Context(), 1)
+	if err != nil || string(raw) != "mail" || sizes != nil {
+		t.Fatalf("fallback body=%q sizes=%v err=%v", raw, sizes, err)
+	}
+	if _, _, err := client.FetchBodyParts(t.Context(), 2); err == nil {
+		t.Fatal("missing message reported as cached")
 	}
 }

@@ -19,20 +19,27 @@ import (
 func (c *Client) FetchBodyParts(ctx context.Context, uid uint32) ([]byte, map[string]int64, error) {
 	var structure imap.BodyStructure
 	set := imap.UIDSetNum(imap.UID(uid))
-	err := c.doLimit(ctx, maxHeaderBytes, func() error {
-		rows, err := c.c.Fetch(set, &imap.FetchOptions{BodyStructure: &imap.FetchItemBodyStructure{Extended: true}}).Collect()
-		if err != nil {
-			return err
-		}
-		for _, row := range rows {
-			if row.UID == imap.UID(uid) {
-				structure = row.BodyStructure
+	// Some servers omit extensions. BODY still gives us the MIME tree and
+	// transfer sizes without downloading ordinary attachments.
+	for _, extended := range []bool{true, false} {
+		err := c.doLimit(ctx, maxHeaderBytes, func() error {
+			rows, err := c.c.Fetch(set, &imap.FetchOptions{BodyStructure: &imap.FetchItemBodyStructure{Extended: extended}}).Collect()
+			if err != nil {
+				return err
 			}
+			for _, row := range rows {
+				if row.UID == imap.UID(uid) {
+					structure = row.BodyStructure
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, nil, err
 		}
-		return nil
-	})
-	if err != nil {
-		return nil, nil, err
+		if structure != nil {
+			break
+		}
 	}
 	if structure == nil {
 		return nil, nil, errors.New("imapclient: missing BODYSTRUCTURE")
@@ -64,7 +71,7 @@ func (c *Client) FetchBodyParts(ctx context.Context, uid uint32) ([]byte, map[st
 	}
 	data := map[string][]byte{}
 	if len(sections) > 0 {
-		err = c.doLimit(ctx, maxMessageBytes, func() error {
+		err := c.doLimit(ctx, maxMessageBytes, func() error {
 			rows, err := c.c.Fetch(set, &imap.FetchOptions{BodySection: sections}).Collect()
 			if err != nil {
 				return err
