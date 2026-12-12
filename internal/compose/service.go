@@ -211,6 +211,31 @@ func (s *Service) Create(ctx context.Context, in DraftInput) (sqlcgen.Draft, err
 	return draft, nil
 }
 
+// Lock the draft before its queue rows. A concurrent claim may change a
+// pending row to sending while we wait, so check the locked row's status.
+func lockEditableDraft(ctx context.Context, q *sqlcgen.Queries, id uuid.UUID) error {
+	status, err := q.LockDraft(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if status == "sent" {
+		return ErrRevisionConflict
+	}
+	states, err := q.LockDraftDeliveries(ctx, id)
+	if err != nil {
+		return err
+	}
+	for _, state := range states {
+		if state == "sending" || state == "sent" {
+			return ErrRevisionConflict
+		}
+	}
+	return nil
+}
+
 // Update saves draft content with optimistic revision checking.
 func (s *Service) Update(ctx context.Context, id uuid.UUID, in DraftInput) (sqlcgen.Draft, error) {
 	current, err := s.Get(ctx, id)
@@ -236,6 +261,9 @@ func (s *Service) Update(ctx context.Context, id uuid.UUID, in DraftInput) (sqlc
 	contentHash := hashContent(in, attachments)
 	var draft sqlcgen.Draft
 	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
+		if err := lockEditableDraft(ctx, q, id); err != nil {
+			return err
+		}
 		if err := q.DeleteOutboxByDraft(ctx, id); err != nil {
 			return err
 		}
@@ -258,10 +286,12 @@ func (s *Service) Update(ctx context.Context, id uuid.UUID, in DraftInput) (sqlc
 
 // Delete removes a draft.
 func (s *Service) Delete(ctx context.Context, id uuid.UUID) error {
-	if _, err := s.Get(ctx, id); err != nil {
-		return err
-	}
-	return s.store.DeleteDraft(ctx, id)
+	return s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
+		if err := lockEditableDraft(ctx, q, id); err != nil {
+			return err
+		}
+		return q.DeleteDraft(ctx, id)
+	})
 }
 
 // Send queues a draft for delivery.
@@ -300,6 +330,9 @@ func (s *Service) Send(ctx context.Context, in SendInput) (sqlcgen.Outbox, error
 	}
 	var outbox sqlcgen.Outbox
 	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
+		if err := lockEditableDraft(ctx, q, draft.ID); err != nil {
+			return err
+		}
 		n, err := q.ReserveDraft(ctx, sqlcgen.ReserveDraftParams{ID: draft.ID, AccountID: draft.AccountID, Revision: draft.Revision})
 		if err != nil {
 			return err
@@ -363,10 +396,22 @@ func (s *Service) Cancel(ctx context.Context, id uuid.UUID) error {
 		}
 		return err
 	}
-	if err := s.store.CancelOutbox(ctx, id); err != nil {
+	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
+		if err := lockEditableDraft(ctx, q, outbox.DraftID); err != nil {
+			return err
+		}
+		n, err := q.CancelOutbox(ctx, id)
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return ErrRevisionConflict
+		}
+		return q.SetDraftStatus(ctx, sqlcgen.SetDraftStatusParams{ID: outbox.DraftID, Status: "editing"})
+	})
+	if err != nil {
 		return err
 	}
-	_ = s.store.SetDraftStatus(ctx, sqlcgen.SetDraftStatusParams{ID: outbox.DraftID, Status: "editing", LastError: ""})
 	outbox.Status = "cancelled"
 	s.publishOutbox(outbox)
 	return nil

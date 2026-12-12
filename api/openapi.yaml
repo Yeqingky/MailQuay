@@ -770,6 +770,7 @@ paths:
         '204': { description: Draft deleted. }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
   /outbox:
     get:
       operationId: listOutbox
@@ -823,6 +824,7 @@ paths:
         '202': { description: Retry queued. }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
   /outbox/{id}/cancel:
     parameters:
       - name: id
@@ -836,6 +838,7 @@ paths:
         '204': { description: Cancelled; draft preserved. }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
   /search:
     get:
       operationId: searchMessages

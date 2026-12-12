@@ -246,6 +246,9 @@ func (s *Service) finish(parent context.Context, row sqlcgen.Outbox, status, det
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 10*time.Second)
 	defer cancel()
 	err := s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
+		if _, err := q.LockDraft(ctx, row.DraftID); err != nil {
+			return err
+		}
 		n, err := q.FinishOutbox(ctx, sqlcgen.FinishOutboxParams{ID: row.ID, Attempts: row.Attempts, Status: status, LastError: detail})
 		if err != nil {
 			return err

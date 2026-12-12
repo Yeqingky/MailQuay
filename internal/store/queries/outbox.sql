@@ -64,7 +64,10 @@ WHERE id=$1 AND status='sending' AND attempts=$4;
 UPDATE outbox SET status = 'pending', submission='ready', next_attempt_at = $2, last_error = $3, updated_at = now()
 WHERE id = $1 AND status = 'failed';
 
--- name: CancelOutbox :exec
+-- name: LockDraftDeliveries :many
+SELECT status FROM outbox WHERE draft_id=$1 ORDER BY id FOR UPDATE;
+
+-- name: CancelOutbox :execrows
 UPDATE outbox SET status = 'cancelled', updated_at = now() WHERE id = $1 AND status IN ('scheduled', 'pending', 'failed');
 
 -- name: RescheduleOutbox :one

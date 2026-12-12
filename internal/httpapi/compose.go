@@ -111,6 +111,14 @@ func (s *Server) DeleteDraft(w http.ResponseWriter, r *http.Request, id openapiU
 		return
 	}
 	if err := s.compose.Delete(r.Context(), draftID); err != nil {
+		if errors.Is(err, compose.ErrRevisionConflict) {
+			s.error(w, r, http.StatusConflict, "delivery_conflict", "The delivery state has changed.")
+			return
+		}
+		if errors.Is(err, compose.ErrNotFound) {
+			s.error(w, r, http.StatusNotFound, "not_found", "Draft or delivery not found.")
+			return
+		}
 		if mapAccountError(err, w, r, s) {
 			return
 		}
@@ -259,6 +267,14 @@ func (s *Server) CancelOutbox(w http.ResponseWriter, r *http.Request, id openapi
 		return
 	}
 	if err := s.compose.Cancel(r.Context(), outboxID); err != nil {
+		if errors.Is(err, compose.ErrRevisionConflict) {
+			s.error(w, r, http.StatusConflict, "delivery_conflict", "The delivery state has changed.")
+			return
+		}
+		if errors.Is(err, compose.ErrNotFound) {
+			s.error(w, r, http.StatusNotFound, "not_found", "Draft or delivery not found.")
+			return
+		}
 		if mapAccountError(err, w, r, s) {
 			return
 		}

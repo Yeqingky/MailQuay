@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -34,6 +35,7 @@ import (
 	"github.com/Yeqingky/MailQuay/internal/settings"
 	"github.com/Yeqingky/MailQuay/internal/storage"
 	"github.com/Yeqingky/MailQuay/internal/store"
+	"github.com/Yeqingky/MailQuay/internal/store/sqlcgen"
 )
 
 type sinkBackend struct {
@@ -193,6 +195,73 @@ func TestOutboxSendsSMTPAndMarksDraft(t *testing.T) {
 	if sentDraft.Status != "sent" {
 		t.Fatalf("draft status = %q", sentDraft.Status)
 	}
+	t.Run("cancel cannot reopen a delivered draft", func(t *testing.T) {
+		if err := composer.Cancel(ctx, out.ID); err == nil {
+			t.Error("cancel accepted a delivered message")
+		}
+		got, err := composer.Get(ctx, draft.ID)
+		if err != nil || got.Status != "sent" {
+			t.Fatalf("delivered draft = %s, %v", got.Status, err)
+		}
+	})
+	t.Run("concurrent edit and enqueue never send changed content", func(t *testing.T) {
+		input := compose.DraftInput{AccountID: acct.ID, To: []string{"bob@example.com"}, BodyText: "original"}
+		d, err := composer.Create(ctx, input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		revision := int(d.Revision)
+		input.BodyText = "new version"
+		input.Revision = d.Revision
+		result := make(chan error, 1)
+		go func() {
+			_, err := composer.Send(ctx, compose.SendInput{DraftID: d.ID, Revision: &revision})
+			result <- err
+		}()
+		if _, err := composer.Update(ctx, d.ID, input); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-result; err != nil && !errors.Is(err, compose.ErrRevisionConflict) {
+			t.Fatal(err)
+		}
+		var count int
+		if err := st.Pool().QueryRow(ctx, "SELECT count(*) FROM outbox WHERE draft_id=$1", d.ID).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("stale delivery count = %d, %v", count, err)
+		}
+	})
+	t.Run("claimed delivery protects the draft", func(t *testing.T) {
+		input := compose.DraftInput{AccountID: acct.ID, To: []string{"bob@example.com"}, BodyText: "original"}
+		d, err := composer.Create(ctx, input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		item, err := composer.Send(ctx, compose.SendInput{DraftID: d.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		lease := time.Now().Add(time.Minute)
+		claimed, err := st.ClaimDueOutbox(ctx, sqlcgen.ClaimDueOutboxParams{LeaseUntil: &lease, Limit: 1})
+		if err != nil || len(claimed) != 1 || claimed[0].ID != item.ID {
+			t.Fatalf("claim: %v", err)
+		}
+		if err := composer.Cancel(ctx, item.ID); err == nil {
+			t.Error("cancel succeeded after claim")
+		}
+		input.BodyText = "edited"
+		if _, err := composer.Update(ctx, d.ID, input); err == nil {
+			t.Error("edit succeeded after claim")
+		}
+		if err := composer.Delete(ctx, d.ID); err == nil {
+			t.Error("delete succeeded after claim")
+		}
+		got, err := composer.Get(ctx, d.ID)
+		if err != nil || got.Status != "sending" || got.BodyText != "original" {
+			t.Fatalf("claimed draft = %s, %v", got.Status, err)
+		}
+		if _, err := st.Pool().Exec(ctx, "DELETE FROM drafts WHERE id=$1", d.ID); err != nil {
+			t.Fatal(err)
+		}
+	})
 	second, err := composer.Create(ctx, compose.DraftInput{
 		AccountID: acct.ID, To: []string{"bob@example.com"},
 		Subject: "Second subject", BodyText: "second body",

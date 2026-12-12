@@ -171,6 +171,17 @@ func (q *Queries) ListDrafts(ctx context.Context, arg ListDraftsParams) ([]Draft
 	return items, nil
 }
 
+const lockDraft = `-- name: LockDraft :one
+SELECT status FROM drafts WHERE id=$1 FOR UPDATE
+`
+
+func (q *Queries) LockDraft(ctx context.Context, id uuid.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, lockDraft, id)
+	var status string
+	err := row.Scan(&status)
+	return status, err
+}
+
 const reserveDraft = `-- name: ReserveDraft :execrows
 UPDATE drafts SET status='sending', last_error='', updated_at=now()
 WHERE id=$1 AND account_id=$2 AND revision=$3 AND status IN ('editing','failed')

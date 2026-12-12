@@ -8,6 +8,9 @@ RETURNING *;
 -- name: GetDraft :one
 SELECT * FROM drafts WHERE id = $1;
 
+-- name: LockDraft :one
+SELECT status FROM drafts WHERE id=$1 FOR UPDATE;
+
 -- name: ListDrafts :many
 SELECT * FROM drafts WHERE status <> 'sent'
   AND (sqlc.narg(account_id)::uuid IS NULL OR account_id = sqlc.narg(account_id)::uuid)

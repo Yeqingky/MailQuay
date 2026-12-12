@@ -31,13 +31,16 @@ func (q *Queries) AdvanceSubmission(ctx context.Context, arg AdvanceSubmissionPa
 	return result.RowsAffected(), nil
 }
 
-const cancelOutbox = `-- name: CancelOutbox :exec
+const cancelOutbox = `-- name: CancelOutbox :execrows
 UPDATE outbox SET status = 'cancelled', updated_at = now() WHERE id = $1 AND status IN ('scheduled', 'pending', 'failed')
 `
 
-func (q *Queries) CancelOutbox(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.Exec(ctx, cancelOutbox, id)
-	return err
+func (q *Queries) CancelOutbox(ctx context.Context, id uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, cancelOutbox, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const claimDueOutbox = `-- name: ClaimDueOutbox :many
@@ -286,6 +289,30 @@ func (q *Queries) ListOutbox(ctx context.Context) ([]Outbox, error) {
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockDraftDeliveries = `-- name: LockDraftDeliveries :many
+SELECT status FROM outbox WHERE draft_id=$1 ORDER BY id FOR UPDATE
+`
+
+func (q *Queries) LockDraftDeliveries(ctx context.Context, draftID uuid.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, lockDraftDeliveries, draftID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var status string
+		if err := rows.Scan(&status); err != nil {
+			return nil, err
+		}
+		items = append(items, status)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
