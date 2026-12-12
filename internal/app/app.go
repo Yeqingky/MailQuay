@@ -76,6 +76,10 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := st.ClearDeletedAccountSecrets(ctx); err != nil {
+		st.Close()
+		return nil, fmt.Errorf("clear deleted account secrets: %w", err)
+	}
 	blobs, err := storage.New(cfg.DataDir)
 	if err != nil {
 		st.Close()

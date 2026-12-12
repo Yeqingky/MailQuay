@@ -563,10 +563,17 @@ func TestHTTPAuthAndAccountFlow(t *testing.T) {
 	    SELECT gen_random_uuid(),m.account_id,box.id,m.dedupe_key,now(),true FROM messages m,box WHERE m.id=$2`, account["id"], messageID); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := conn.Exec(ctx, `UPDATE accounts SET smtp_password_enc=password_enc,oauth_refresh_enc=password_enc WHERE id=$1`, account["id"]); err != nil {
+		t.Fatal(err)
+	}
 	resp = sendJSON(t, client, http.MethodDelete, base+"/accounts/"+account["id"].(string), nil, csrf)
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusAccepted {
 		t.Fatal(resp.StatusCode)
+	}
+	var cleared bool
+	if err := conn.QueryRow(ctx, `SELECT password_enc IS NULL AND smtp_password_enc IS NULL AND oauth_refresh_enc IS NULL FROM accounts WHERE id=$1`, account["id"]).Scan(&cleared); err != nil || !cleared {
+		t.Fatalf("account credentials cleared=%v err=%v", cleared, err)
 	}
 	deadline, stop := context.WithTimeout(ctx, 3*time.Second)
 	defer stop()

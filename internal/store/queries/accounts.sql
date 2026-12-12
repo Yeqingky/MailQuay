@@ -42,17 +42,23 @@ UPDATE accounts SET
     auto_detect_special_folders = $27, special_folders = $28,
     default_send_name = $29, default_reply_to = $30,
     updated_at = now()
-WHERE id = $1
+WHERE id = $1 AND deleted_at IS NULL
 RETURNING *;
 
 -- name: SoftDeleteAccount :exec
-UPDATE accounts SET deleted_at = now(), sync_enabled = false, updated_at = now() WHERE id = $1;
+UPDATE accounts SET deleted_at = now(), sync_enabled = false, updated_at = now(),
+    password_enc = NULL, smtp_password_enc = NULL, oauth_refresh_enc = NULL
+WHERE id = $1 AND deleted_at IS NULL;
+
+-- name: ClearDeletedAccountSecrets :exec
+UPDATE accounts SET password_enc = NULL, smtp_password_enc = NULL, oauth_refresh_enc = NULL
+WHERE deleted_at IS NOT NULL AND (password_enc IS NOT NULL OR smtp_password_enc IS NOT NULL OR oauth_refresh_enc IS NOT NULL);
 
 -- name: HardDeleteAccount :exec
 DELETE FROM accounts WHERE id = $1;
 
 -- name: UpdateAccountOAuth :exec
-UPDATE accounts SET oauth_provider = $2, oauth_scopes = $3, oauth_refresh_enc = $4, updated_at = now() WHERE id = $1;
+UPDATE accounts SET oauth_provider = $2, oauth_scopes = $3, oauth_refresh_enc = $4, updated_at = now() WHERE id = $1 AND deleted_at IS NULL;
 
 -- name: SetAccountSyncEnabled :exec
 UPDATE accounts SET sync_enabled = $2, updated_at = now() WHERE id = $1;

@@ -13,6 +13,16 @@ import (
 	"github.com/google/uuid"
 )
 
+const clearDeletedAccountSecrets = `-- name: ClearDeletedAccountSecrets :exec
+UPDATE accounts SET password_enc = NULL, smtp_password_enc = NULL, oauth_refresh_enc = NULL
+WHERE deleted_at IS NOT NULL AND (password_enc IS NOT NULL OR smtp_password_enc IS NOT NULL OR oauth_refresh_enc IS NOT NULL)
+`
+
+func (q *Queries) ClearDeletedAccountSecrets(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, clearDeletedAccountSecrets)
+	return err
+}
+
 const countAccounts = `-- name: CountAccounts :one
 SELECT count(*) FROM accounts WHERE deleted_at IS NULL
 `
@@ -426,7 +436,9 @@ func (q *Queries) SetAccountSyncEnabled(ctx context.Context, arg SetAccountSyncE
 }
 
 const softDeleteAccount = `-- name: SoftDeleteAccount :exec
-UPDATE accounts SET deleted_at = now(), sync_enabled = false, updated_at = now() WHERE id = $1
+UPDATE accounts SET deleted_at = now(), sync_enabled = false, updated_at = now(),
+    password_enc = NULL, smtp_password_enc = NULL, oauth_refresh_enc = NULL
+WHERE id = $1 AND deleted_at IS NULL
 `
 
 func (q *Queries) SoftDeleteAccount(ctx context.Context, id uuid.UUID) error {
@@ -448,7 +460,7 @@ UPDATE accounts SET
     auto_detect_special_folders = $27, special_folders = $28,
     default_send_name = $29, default_reply_to = $30,
     updated_at = now()
-WHERE id = $1
+WHERE id = $1 AND deleted_at IS NULL
 RETURNING id, name, email, provider, username, auth_type, password_enc, oauth_provider, oauth_scopes, oauth_refresh_enc, receive_protocol, imap_addr, imap_security, pop3_addr, pop3_security, smtp_addr, smtp_security, smtp_username, smtp_password_enc, smtp_helo_hostname, default_send_name, default_reply_to, sync_enabled, sync_state, last_error, initial_sync_range, download_scope, initial_sync_cutoff_at, sent_copy_mode, pop3_leave_on_server, pop3_delete_on_server, auto_detect_special_folders, special_folders, deleted_at, created_at, updated_at
 `
 
@@ -561,7 +573,7 @@ func (q *Queries) UpdateAccount(ctx context.Context, arg UpdateAccountParams) (A
 }
 
 const updateAccountOAuth = `-- name: UpdateAccountOAuth :exec
-UPDATE accounts SET oauth_provider = $2, oauth_scopes = $3, oauth_refresh_enc = $4, updated_at = now() WHERE id = $1
+UPDATE accounts SET oauth_provider = $2, oauth_scopes = $3, oauth_refresh_enc = $4, updated_at = now() WHERE id = $1 AND deleted_at IS NULL
 `
 
 type UpdateAccountOAuthParams struct {

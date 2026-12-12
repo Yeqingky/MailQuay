@@ -301,6 +301,7 @@ func (s *Service) Delete(ctx context.Context, id uuid.UUID) error {
 	if err := s.store.SoftDeleteAccount(ctx, id); err != nil {
 		return fmt.Errorf("soft delete account: %w", err)
 	}
+	tokenCache.Delete(id)
 	if s.OnDeleted != nil {
 		s.OnDeleted(ctx, id)
 	}
@@ -320,6 +321,9 @@ func (s *Service) Reconcile(ctx context.Context, id uuid.UUID) error {
 
 // Credentials decrypts the stored secret for protocol use.
 func (s *Service) Credentials(ctx context.Context, acct sqlcgen.Account) (Credentials, error) {
+	if acct.DeletedAt != nil {
+		return Credentials{}, ErrNotFound
+	}
 	creds := Credentials{Username: acct.Username, SMTPUsername: acct.Username}
 	if acct.SmtpUsername != nil && strings.TrimSpace(*acct.SmtpUsername) != "" {
 		creds.SMTPUsername = strings.TrimSpace(*acct.SmtpUsername)
