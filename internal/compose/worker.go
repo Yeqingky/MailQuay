@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	smtp "github.com/emersion/go-smtp"
 	"github.com/google/uuid"
 
 	"github.com/Yeqingky/MailQuay/internal/imapclient"
@@ -332,7 +333,7 @@ func (s *Service) storeLocalSent(ctx context.Context, acct sqlcgen.Account, draf
 		Uid: nil, Pop3Uidl: nil, Modseq: nil, MessageIDHeader: headerID,
 		ProviderMsgID: "", DedupeKey: dedupe, InReplyTo: message.NormalizeMessageID(draft.InReplyTo),
 		ReferencesList: message.NormalizeReferences(headers.References),
-		Subject: headers.Subject, FromAddr: fromJSON, ToAddrs: toJSON, CcAddrs: ccJSON, BccAddrs: bccJSON,
+		Subject:        headers.Subject, FromAddr: fromJSON, ToAddrs: toJSON, CcAddrs: ccJSON, BccAddrs: bccJSON,
 		SentAt: &received, ReceivedAt: received, Size: int64(len(raw)), Flags: []string{"\\Seen"},
 		Keywords: []string{}, LocalFlag: false, PreservedAt: nil, Snippet: truncateRunes(draft.BodyText, 180),
 		HasAttachments: false, RawSha256: sha, BodyState: "cached", AttachmentsState: "missing",
@@ -368,17 +369,15 @@ func (s *Service) storeLocalSent(ctx context.Context, acct sqlcgen.Account, draf
 }
 
 func isPermanentSMTPError(err error) bool {
-	text := strings.ToLower(err.Error())
-	if strings.Contains(text, "authentication") || strings.Contains(text, "auth failed") ||
-		strings.Contains(text, "535") || strings.Contains(text, "5.7.") {
-		return true
+	var reply *smtp.SMTPError
+	if errors.As(err, &reply) {
+		return reply.Code >= 500 && reply.Code < 600
 	}
-	for _, code := range []string{"501", "502", "503", "504", "550", "551", "552", "553", "554"} {
-		if strings.Contains(text, code) {
-			return true
-		}
+	var code int
+	if _, scanErr := fmt.Sscanf(err.Error(), "%d ", &code); scanErr == nil && code >= 400 && code < 600 {
+		return code >= 500
 	}
-	return false
+	return errors.Is(err, smtp.ErrAuthFailed)
 }
 
 func uniqueStrings(values []string) []string {
