@@ -273,7 +273,7 @@ export function ComposeForm({
     draftId,
     revision,
     getPayload: buildPayload,
-    onSaved: (draft, fields) => {
+    onSaved: (draft) => {
       draftIdRef.current = draft.id;
       revisionRef.current = draft.revision;
       setDraftId(draft.id);
@@ -288,7 +288,6 @@ export function ComposeForm({
           type: 'draft-saved',
           draftId: draft.id,
           revision: draft.revision,
-          fields,
         });
       }
     },
@@ -301,13 +300,15 @@ export function ComposeForm({
   });
 
   useEffect(() => {
-    if (initialized) return;
     if (draftId) {
       if (draftQuery.isPending || sendersQuery.isPending) return;
       if (draftQuery.isError || !draftQuery.data) {
         return;
       }
       const draft = draftQuery.data;
+      // Reuse the same hydration path for other windows and the initial load.
+      // A user may have started editing while the newer revision was in flight.
+      if (initialized && (draft.revision <= revisionRef.current || saverRef.current.pending() || uploading || sending)) return;
       const found = sendersQuery.data?.find((entry) => entry.accountId === draft.accountId) ?? null;
       setSender(found);
       setTo((draft.to ?? []).join(', '));
@@ -329,7 +330,7 @@ export function ComposeForm({
       setInitialized(true);
       return;
     }
-    if (sendersQuery.isPending) return;
+    if (initialized || sendersQuery.isPending) return;
     if (sendersQuery.isError) {
       setInitialized(true);
       return;
@@ -373,6 +374,8 @@ export function ComposeForm({
     sendersQuery.isPending,
     i18n.language,
     initialized,
+    uploading,
+    sending,
     t,
     timezone,
   ]);
@@ -383,6 +386,7 @@ export function ComposeForm({
     }
   }, [editorSeed]);
 
+  const refetchDraft = draftQuery.refetch;
   useEffect(() => {
     if (typeof BroadcastChannel === 'undefined') return;
     const channel = new BroadcastChannel(COMPOSE_CHANNEL);
@@ -404,30 +408,16 @@ export function ComposeForm({
         data.type === 'draft-saved' &&
         data.draftId === draftIdRef.current &&
         data.revision > revisionRef.current &&
-        !saverRef.current.pending() &&
-        document.activeElement !== editorRef.current
+        !saverRef.current.pending() && !uploading && !sending
       ) {
-        revisionRef.current = data.revision;
-        setRevision(data.revision);
-        setTo((data.fields.to ?? []).join(', '));
-        setCc((data.fields.cc ?? []).join(', '));
-        setBcc((data.fields.bcc ?? []).join(', '));
-        setSubject(data.fields.subject);
-        setReplyTo((data.fields.replyTo ?? '').trim());
-        setEditorSeed(data.fields.bodyHtml);
-        setSavedAt(new Date());
-        setSaveError(null);
-        if (draftIdRef.current) {
-          const current = queryClient.getQueryData<Draft>(draftKeys.detail(draftIdRef.current));
-          if (current) saverRef.current.prime({ ...current, ...data.fields, revision: data.revision });
-        }
+        void refetchDraft();
       }
     };
     return () => {
       channel.close();
       channelRef.current = null;
     };
-  }, [queryClient]);
+  }, [refetchDraft, uploading, sending]);
 
   useEffect(() => {
     const protectEdits = (event: BeforeUnloadEvent) => {

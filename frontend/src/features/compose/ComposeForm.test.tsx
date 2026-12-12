@@ -6,14 +6,14 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { accountKeys } from '@/features/accounts/api';
 import { settingsKeys } from '@/features/settings/api';
 import { ComposeForm } from './ComposeForm';
-import { createDraft, updateDraft, type Draft } from './draft-api';
+import { createDraft, draftKeys, fetchDraft, updateDraft, type Draft } from './draft-api';
 
 vi.mock('./draft-api', async (original) => ({
   ...(await original<typeof import('./draft-api')>()),
-  createDraft: vi.fn(), updateDraft: vi.fn(),
+  createDraft: vi.fn(), updateDraft: vi.fn(), fetchDraft: vi.fn(),
 }));
 
-afterEach(() => { vi.useRealTimers(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 it('keeps the editable DOM and recent input when an earlier save completes', async () => {
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
@@ -63,5 +63,56 @@ it('includes the quoted original in HTML and prefixes each plain-text line', asy
   await act(() => vi.advanceTimersByTimeAsync(2000));
   expect(createDraft).toHaveBeenLastCalledWith(expect.objectContaining({
     subject: 'Re: Topic', bodyHtml: expect.stringContaining('<blockquote>'), bodyText: expect.stringContaining('> one\n> two'),
+  }));
+});
+
+it('applies a newer saved draft as a whole and protects pending local input', async () => {
+  let channel: BroadcastChannel;
+  vi.stubGlobal('BroadcastChannel', class {
+    constructor() { channel = this as unknown as BroadcastChannel; }
+    postMessage() {}
+    close() {}
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+  client.setQueryData(accountKeys.list, [
+    { id: 'a', name: 'First', email: 'a@example.com' },
+    { id: 'b', name: 'Second', email: 'b@example.com' },
+  ]);
+  client.setQueryData(settingsKeys.detail, { timezone: 'UTC' });
+  const initial = {
+    id: 'shared', accountId: 'a', subject: 'Original', revision: 1,
+    bodyText: 'first', bodyHtml: '<p>first</p>', updatedAt: new Date().toISOString(),
+  } as Draft;
+  client.setQueryData(draftKeys.detail(initial.id), initial);
+  const saved = {
+    ...initial, accountId: 'b', subject: 'Changed', revision: 2,
+    bodyText: 'second', bodyHtml: '', cc: ['cc@example.com'],
+    attachments: [{ id: 'file', filename: 'updated.pdf', size: 23, contentType: 'application/pdf' }],
+  } as Draft;
+  vi.mocked(fetchDraft).mockResolvedValue(saved);
+  const { container, findByText } = render(
+    <MemoryRouter><QueryClientProvider client={client}>
+      <ComposeForm seed={{ mode: 'new', draftId: initial.id }} variant="overlay" onClose={vi.fn()} />
+    </QueryClientProvider></MemoryRouter>,
+  );
+  const editor = () => container.querySelector('[contenteditable="true"]')!;
+  await waitFor(() => expect(editor()).toHaveTextContent('first'));
+  const broadcast = (revision: number) => act(() => {
+    channel.onmessage?.(new MessageEvent('message', { data: {
+      type: 'draft-saved', draftId: initial.id, revision,
+    } }));
+  });
+  broadcast(2);
+  await findByText('updated.pdf');
+  expect(editor()).toHaveTextContent('second');
+  expect(client.getQueryData(draftKeys.detail(initial.id))).toMatchObject(saved);
+  vi.useFakeTimers();
+  vi.mocked(updateDraft).mockResolvedValue({ ...saved, revision: 3 });
+  editor().innerHTML = '<p>local</p>';
+  fireEvent.input(editor());
+  broadcast(3);
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  expect(updateDraft).toHaveBeenLastCalledWith('shared', expect.objectContaining({
+    revision: 2, accountId: 'b', attachmentIds: ['file'], bodyHtml: '<p>local</p>',
   }));
 });
