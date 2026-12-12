@@ -750,11 +750,13 @@ func (c *Client) FetchFlags(ctx context.Context, uids []uint32) ([]FlagUpdate, e
 
 // FetchFlagsChangedSince returns flag changes with mod-sequences newer than
 // since. The server must support CONDSTORE.
-func (c *Client) FetchFlagsChangedSince(ctx context.Context, uids []uint32, since uint64) ([]FlagUpdate, error) {
+func (c *Client) FetchFlagsChangedSince(ctx context.Context, since uint64) ([]FlagUpdate, error) {
 	if !c.SupportsCondStore() {
 		return nil, errors.New("imapclient: server does not support CONDSTORE")
 	}
-	return c.fetchFlags(ctx, uids, &since)
+	var set imap.UIDSet
+	set.AddRange(1, 0)
+	return c.fetchFlagSet(ctx, set, &since)
 }
 
 func (c *Client) fetchFlags(ctx context.Context, uids []uint32, changedSince *uint64) ([]FlagUpdate, error) {
@@ -764,6 +766,10 @@ func (c *Client) fetchFlags(ctx context.Context, uids []uint32, changedSince *ui
 	if err := validateUIDs(uids); err != nil {
 		return nil, err
 	}
+	return c.fetchFlagSet(ctx, uidSet(uids), changedSince)
+}
+
+func (c *Client) fetchFlagSet(ctx context.Context, set imap.UIDSet, changedSince *uint64) ([]FlagUpdate, error) {
 	var out []FlagUpdate
 	err := c.do(ctx, func() error {
 		opts := &imap.FetchOptions{
@@ -773,7 +779,7 @@ func (c *Client) fetchFlags(ctx context.Context, uids []uint32, changedSince *ui
 		if changedSince != nil {
 			opts.ChangedSince = *changedSince
 		}
-		bufs, err := c.c.Fetch(uidSet(uids), opts).Collect()
+		bufs, err := c.c.Fetch(set, opts).Collect()
 		if err != nil {
 			return err
 		}

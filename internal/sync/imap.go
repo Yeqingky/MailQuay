@@ -215,7 +215,7 @@ func (s *Service) syncIMAPMailbox(ctx context.Context, client *imapclient.Client
 		highestModSeq = &value
 	}
 	if err := s.reconcileRecentFlags(ctx, client, acct, mb); err != nil {
-		s.logger.Debug("reconcile flags", "mailbox", mb.Path, "error", err)
+		return fmt.Errorf("reconcile flags: %w", err)
 	}
 	now := time.Now().UTC()
 	uidValidity := int64(selected.UIDValidity)
@@ -311,55 +311,30 @@ func (s *Service) reconcileRecentFlags(ctx context.Context, client *imapclient.C
 	if mb.Role == "sent" || mb.SyncMode == "pull" {
 		return nil
 	}
-	if client.SupportsCondStore() && mb.Highestmodseq != nil {
-		known, err := s.store.ListMessageUIDsByMailbox(ctx, mb.ID)
-		if err != nil {
-			return fmt.Errorf("list known uids for changed flags: %w", err)
+	var updates []imapclient.FlagUpdate
+	var err error
+	if client.SupportsCondStore() && mb.Highestmodseq != nil && *mb.Highestmodseq > 0 {
+		updates, err = client.FetchFlagsChangedSince(ctx, uint64(*mb.Highestmodseq))
+	} else {
+		recent, errList := s.store.RecentMailboxUIDs(ctx, mb.ID)
+		if errList != nil {
+			return errList
 		}
-		uids := make([]uint32, 0, len(known))
-		for _, raw := range known {
-			if raw != nil && *raw > 0 {
-				uids = append(uids, uint32(*raw))
-			}
+		uids := make([]uint32, len(recent))
+		for i, uid := range recent {
+			uids[i] = uint32(uid)
 		}
-		for start := 0; start < len(uids); start += 200 {
-			end := min(start+200, len(uids))
-			updates, err := client.FetchFlagsChangedSince(ctx, uids[start:end], uint64(*mb.Highestmodseq))
-			if err != nil {
-				return err
-			}
-			s.applyFlagUpdates(ctx, mb, updates)
-		}
-		return nil
+		updates, err = client.FetchFlags(ctx, uids)
 	}
-
-	uids, err := client.UIDSearchNew(ctx, 1)
 	if err != nil {
 		return err
 	}
-	if len(uids) > 200 {
-		uids = uids[len(uids)-200:]
-	}
-	updates, err := client.FetchFlags(ctx, uids)
-	if err != nil {
-		return err
-	}
-	s.applyFlagUpdates(ctx, mb, updates)
-	return nil
-}
-
-func (s *Service) applyFlagUpdates(ctx context.Context, mb sqlcgen.Mailbox, updates []imapclient.FlagUpdate) {
 	for _, update := range updates {
-		found, err := s.store.FindMessageByUID(ctx, sqlcgen.FindMessageByUIDParams{MailboxID: mb.ID, Uid: ptrInt64(int64(update.UID))})
-		if err != nil {
-			continue
-		}
-		if err := s.store.UpdateMessageFlags(ctx, sqlcgen.UpdateMessageFlagsParams{
-			ID: found.ID, Flags: update.Flags, Keywords: found.Keywords, Modseq: int64Ptr(int64(update.ModSeq)),
-		}); err != nil {
-			continue
+		if err := s.store.ApplyRemoteFlags(ctx, sqlcgen.ApplyRemoteFlagsParams{MailboxID: mb.ID, Uid: ptrInt64(int64(update.UID)), Flags: emptyIfNil(update.Flags), NewModseq: int64Ptr(int64(update.ModSeq)), JobID: uuid.MustParse(platform.NewID())}); err != nil {
+			return err
 		}
 	}
+	return nil
 }
 
 func (s *Service) storeEnvelopeBatch(ctx context.Context, acct sqlcgen.Account, mb sqlcgen.Mailbox, envelopes []imapclient.Envelope, bulk *bulkEvents) error {

@@ -95,8 +95,18 @@ SELECT * FROM messages WHERE id = ANY(sqlc.arg(ids)::uuid[]);
 -- name: ListMessageIDsByMailbox :many
 SELECT id, uid FROM messages WHERE mailbox_id = $1;
 
--- name: ListMessageUIDsByMailbox :many
-SELECT uid FROM messages WHERE mailbox_id = $1 AND uid IS NOT NULL;
+-- name: RecentMailboxUIDs :many
+SELECT uid::bigint FROM messages WHERE mailbox_id=$1 AND uid IS NOT NULL ORDER BY uid DESC LIMIT 200;
+
+-- name: ApplyRemoteFlags :exec
+WITH changed AS (
+    UPDATE messages SET flags=$3, modseq=COALESCE(sqlc.narg(new_modseq)::bigint,messages.modseq), updated_at=now()
+    WHERE mailbox_id=$1 AND uid=$2 AND flags IS DISTINCT FROM $3
+    RETURNING id
+)
+INSERT INTO search_jobs (id,message_id,op) SELECT sqlc.arg(job_id)::uuid,id,'index' FROM changed
+ON CONFLICT (message_id) WHERE status IN ('pending','processing')
+DO UPDATE SET op='index', status='pending', next_attempt_at=now(), last_error='';
 
 -- name: UpdateMessageFlags :exec
 UPDATE messages SET flags = $2, keywords = $3, modseq = COALESCE($4, modseq), updated_at = now() WHERE id = $1;

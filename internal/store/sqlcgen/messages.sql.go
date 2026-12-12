@@ -13,6 +13,36 @@ import (
 	"github.com/google/uuid"
 )
 
+const applyRemoteFlags = `-- name: ApplyRemoteFlags :exec
+WITH changed AS (
+    UPDATE messages SET flags=$3, modseq=COALESCE($5::bigint,messages.modseq), updated_at=now()
+    WHERE mailbox_id=$1 AND uid=$2 AND flags IS DISTINCT FROM $3
+    RETURNING id
+)
+INSERT INTO search_jobs (id,message_id,op) SELECT $4::uuid,id,'index' FROM changed
+ON CONFLICT (message_id) WHERE status IN ('pending','processing')
+DO UPDATE SET op='index', status='pending', next_attempt_at=now(), last_error=''
+`
+
+type ApplyRemoteFlagsParams struct {
+	MailboxID uuid.UUID `json:"mailbox_id"`
+	Uid       *int64    `json:"uid"`
+	Flags     []string  `json:"flags"`
+	JobID     uuid.UUID `json:"job_id"`
+	NewModseq *int64    `json:"new_modseq"`
+}
+
+func (q *Queries) ApplyRemoteFlags(ctx context.Context, arg ApplyRemoteFlagsParams) error {
+	_, err := q.db.Exec(ctx, applyRemoteFlags,
+		arg.MailboxID,
+		arg.Uid,
+		arg.Flags,
+		arg.JobID,
+		arg.NewModseq,
+	)
+	return err
+}
+
 const clearMessageAttachmentCache = `-- name: ClearMessageAttachmentCache :exec
 UPDATE messages SET attachments_state = 'missing', updated_at = now()
 WHERE account_id = $1 AND NOT local_flag AND preserved_at IS NULL
@@ -1093,30 +1123,6 @@ func (q *Queries) ListMessageIDsByMailbox(ctx context.Context, mailboxID uuid.UU
 	return items, nil
 }
 
-const listMessageUIDsByMailbox = `-- name: ListMessageUIDsByMailbox :many
-SELECT uid FROM messages WHERE mailbox_id = $1 AND uid IS NOT NULL
-`
-
-func (q *Queries) ListMessageUIDsByMailbox(ctx context.Context, mailboxID uuid.UUID) ([]*int64, error) {
-	rows, err := q.db.Query(ctx, listMessageUIDsByMailbox, mailboxID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []*int64
-	for rows.Next() {
-		var uid *int64
-		if err := rows.Scan(&uid); err != nil {
-			return nil, err
-		}
-		items = append(items, uid)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listMessageViewsForAccount = `-- name: ListMessageViewsForAccount :many
 SELECT m.id, m.account_id, m.mailbox_id, m.uid, m.pop3_uidl, m.modseq, m.message_id_header, m.provider_msg_id, m.dedupe_key, m.in_reply_to, m.references_list, m.thread_id, m.subject, m.from_addr, m.to_addrs, m.cc_addrs, m.bcc_addrs, m.sent_at, m.received_at, m.size, m.flags, m.keywords, m.local_flag, m.preserved_at, m.snippet, m.has_attachments, m.raw_sha256, m.body_state, m.attachments_state, m.created_at, m.updated_at, mb.role AS mailbox_role, mb.path AS mailbox_path
 FROM messages m JOIN mailboxes mb ON mb.id = m.mailbox_id
@@ -1936,6 +1942,30 @@ type MoveMessageParams struct {
 func (q *Queries) MoveMessage(ctx context.Context, arg MoveMessageParams) error {
 	_, err := q.db.Exec(ctx, moveMessage, arg.ID, arg.MailboxID, arg.Uid)
 	return err
+}
+
+const recentMailboxUIDs = `-- name: RecentMailboxUIDs :many
+SELECT uid::bigint FROM messages WHERE mailbox_id=$1 AND uid IS NOT NULL ORDER BY uid DESC LIMIT 200
+`
+
+func (q *Queries) RecentMailboxUIDs(ctx context.Context, mailboxID uuid.UUID) ([]int64, error) {
+	rows, err := q.db.Query(ctx, recentMailboxUIDs, mailboxID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var uid int64
+		if err := rows.Scan(&uid); err != nil {
+			return nil, err
+		}
+		items = append(items, uid)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const setMessageBodyState = `-- name: SetMessageBodyState :exec
