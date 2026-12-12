@@ -408,7 +408,8 @@ func storeIMAPEnvelope(ctx context.Context, q *sqlcgen.Queries, acct sqlcgen.Acc
 					return nil, fmt.Errorf("adopt moved message key: %w", err)
 				}
 			}
-			return nil, nil
+			_, err = q.EnqueueSearchJob(ctx, sqlcgen.EnqueueSearchJobParams{ID: uuid.MustParse(platform.NewID()), MessageID: stub.ID, Op: "index"})
+			return nil, err
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
 		}

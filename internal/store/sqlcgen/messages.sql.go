@@ -1937,6 +1937,50 @@ func (q *Queries) ListUnifiedMessages(ctx context.Context, arg ListUnifiedMessag
 	return items, nil
 }
 
+const lockMessage = `-- name: LockMessage :one
+SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at, body_sha256 FROM messages WHERE id=$1 FOR UPDATE
+`
+
+func (q *Queries) LockMessage(ctx context.Context, id uuid.UUID) (Message, error) {
+	row := q.db.QueryRow(ctx, lockMessage, id)
+	var i Message
+	err := row.Scan(
+		&i.ID,
+		&i.AccountID,
+		&i.MailboxID,
+		&i.Uid,
+		&i.Pop3Uidl,
+		&i.Modseq,
+		&i.MessageIDHeader,
+		&i.ProviderMsgID,
+		&i.DedupeKey,
+		&i.InReplyTo,
+		&i.ReferencesList,
+		&i.ThreadID,
+		&i.Subject,
+		&i.FromAddr,
+		&i.ToAddrs,
+		&i.CcAddrs,
+		&i.BccAddrs,
+		&i.SentAt,
+		&i.ReceivedAt,
+		&i.Size,
+		&i.Flags,
+		&i.Keywords,
+		&i.LocalFlag,
+		&i.PreservedAt,
+		&i.Snippet,
+		&i.HasAttachments,
+		&i.RawSha256,
+		&i.BodyState,
+		&i.AttachmentsState,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.BodySha256,
+	)
+	return i, err
+}
+
 const moveMessage = `-- name: MoveMessage :exec
 UPDATE messages SET mailbox_id = $2, uid = $3, updated_at = now() WHERE id = $1
 `

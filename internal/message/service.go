@@ -324,25 +324,50 @@ func (s *Service) Move(ctx context.Context, id, mailboxID uuid.UUID) error {
 	if err != nil {
 		return fmt.Errorf("load account: %w", err)
 	}
-	src, _ := s.store.GetMailbox(ctx, msg.MailboxID)
-	if err := s.store.MoveMessage(ctx, sqlcgen.MoveMessageParams{ID: id, MailboxID: mailboxID, Uid: nil}); err != nil {
-		return fmt.Errorf("move message: %w", err)
+	if mailboxID == msg.MailboxID {
+		return nil
 	}
-	if acct.ReceiveProtocol == "imap" && !target.LocalOnly && src.Role != "sent" {
-		payload, _ := json.Marshal(map[string]string{"dest": target.Path})
-		if _, err := s.store.EnqueuePendingOp(ctx, sqlcgen.EnqueuePendingOpParams{
-			ID: uuid.MustParse(platform.NewID()), AccountID: msg.AccountID, MailboxID: &msg.MailboxID,
-			MessageID: &msg.ID, Uid: msg.Uid, Kind: "move", Payload: payload,
-		}); err != nil {
-			s.logger.Warn("queue move op", "message", id, "error", err)
+	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
+		row, err := q.LockMessage(ctx, id)
+		if err != nil {
+			return err
 		}
+		if row.MailboxID != msg.MailboxID || row.PreservedAt != nil {
+			return ErrInvalidTarget
+		}
+		src, err := q.GetMailbox(ctx, row.MailboxID)
+		if err != nil {
+			return err
+		}
+		if err := q.MoveMessage(ctx, sqlcgen.MoveMessageParams{ID: id, MailboxID: mailboxID}); err != nil {
+			return err
+		}
+		if _, err := q.EnqueueSearchJob(ctx, sqlcgen.EnqueueSearchJobParams{ID: uuid.MustParse(platform.NewID()), MessageID: id, Op: "index"}); err != nil {
+			return err
+		}
+		if acct.ReceiveProtocol == "pop3" && target.Role == "trash" {
+			return queuePOP3Delete(ctx, q, acct, row, &row.ID)
+		}
+		if acct.ReceiveProtocol != "imap" || target.LocalOnly || src.Role == "sent" || src.LocalOnly || src.SyncMode != "full" {
+			return nil
+		}
+		if row.Uid == nil {
+			return ErrInvalidTarget
+		}
+		payload, _ := json.Marshal(map[string]string{"dest": target.Path})
+		_, err = q.EnqueuePendingOp(ctx, sqlcgen.EnqueuePendingOpParams{
+			ID: uuid.MustParse(platform.NewID()), AccountID: row.AccountID, MailboxID: &row.MailboxID,
+			MessageID: &row.ID, Uid: row.Uid, Kind: "move", Payload: payload,
+		})
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("move message: %w", err)
 	}
 	srcID := msg.MailboxID
 	msg.MailboxID = mailboxID
 	s.refreshMailboxCounts(ctx, srcID)
-	if mailboxID != srcID {
-		s.refreshMailboxCounts(ctx, mailboxID)
-	}
+	s.refreshMailboxCounts(ctx, mailboxID)
 	s.publishMessage(msg)
 	return nil
 }
@@ -417,51 +442,61 @@ func (s *Service) Delete(ctx context.Context, id uuid.UUID) error {
 	if mb.ID == target.ID {
 		return s.PermanentlyDelete(ctx, msg, acct)
 	}
-	if err := s.Move(ctx, id, target.ID); err != nil {
-		return err
+	return s.Move(ctx, id, target.ID)
+}
+
+func queuePOP3Delete(ctx context.Context, q *sqlcgen.Queries, acct sqlcgen.Account, msg sqlcgen.Message, reference *uuid.UUID) error {
+	if !acct.Pop3DeleteOnServer || msg.Pop3Uidl == nil {
+		return nil
 	}
-	if acct.ReceiveProtocol == "pop3" && acct.Pop3DeleteOnServer && msg.Pop3Uidl != nil {
-		payload, _ := json.Marshal(map[string]string{"uidl": *msg.Pop3Uidl})
-		if _, err := s.store.EnqueuePendingOp(ctx, sqlcgen.EnqueuePendingOpParams{
-			ID: uuid.MustParse(platform.NewID()), AccountID: msg.AccountID, MailboxID: &target.ID,
-			MessageID: &msg.ID, Uid: nil, Kind: "pop3_delete", Payload: payload,
-		}); err != nil {
-			s.logger.Warn("queue pop3 delete op", "message", msg.ID, "error", err)
+	payload, _ := json.Marshal(map[string]string{"uidl": *msg.Pop3Uidl})
+	_, err := q.EnqueuePendingOp(ctx, sqlcgen.EnqueuePendingOpParams{
+		ID: uuid.MustParse(platform.NewID()), AccountID: msg.AccountID, MailboxID: &msg.MailboxID,
+		MessageID: reference, Kind: "pop3_delete", Payload: payload,
+	})
+	return err
+}
+
+// PermanentlyDelete keeps remote deletion independent of the removed row's
+// cascading message_id foreign key. A UID-less placeholder is local only.
+func (s *Service) PermanentlyDelete(ctx context.Context, msg sqlcgen.Message, acct sqlcgen.Account) error {
+	err := s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
+		row, err := q.LockMessage(ctx, msg.ID)
+		if err != nil {
+			return err
 		}
+		if row.MailboxID != msg.MailboxID || row.PreservedAt != nil {
+			return ErrInvalidTarget
+		}
+		if acct.ReceiveProtocol == "imap" && row.Uid != nil {
+			if _, err := q.EnqueuePendingOp(ctx, sqlcgen.EnqueuePendingOpParams{
+				ID: uuid.MustParse(platform.NewID()), AccountID: row.AccountID, MailboxID: &row.MailboxID,
+				Uid: row.Uid, Kind: "delete", Payload: []byte("{}"),
+			}); err != nil {
+				return err
+			}
+		}
+		if acct.ReceiveProtocol == "pop3" {
+			if err := queuePOP3Delete(ctx, q, acct, row, nil); err != nil {
+				return err
+			}
+		}
+		return deleteMessageRow(ctx, q, row.ID)
+	})
+	if err != nil {
+		return fmt.Errorf("permanently delete: %w", err)
 	}
+	s.hub.Publish("message.removed", map[string]any{"messageId": msg.ID.String(), "mailboxId": msg.MailboxID.String()})
+	s.refreshMailboxCounts(ctx, msg.MailboxID)
 	return nil
 }
 
-// PermanentlyDelete removes local data and queues remote cleanup. Rows
-// without an IMAP UID are local placeholders for a message that already moved
-// away, so no remote operation is queued for them.
-func (s *Service) PermanentlyDelete(ctx context.Context, msg sqlcgen.Message, acct sqlcgen.Account) error {
-	// The local row is removed at the end of this call, and pending_ops cascades
-	// on message deletion, so the ops cannot reference message_id. They act on
-	// the remote copy through mailbox and UID instead.
-	if acct.ReceiveProtocol == "imap" && msg.Uid != nil {
-		payload, _ := json.Marshal(map[string]any{})
-		if _, err := s.store.EnqueuePendingOp(ctx, sqlcgen.EnqueuePendingOpParams{
-			ID: uuid.MustParse(platform.NewID()), AccountID: msg.AccountID, MailboxID: &msg.MailboxID,
-			Uid: msg.Uid, Kind: "delete", Payload: payload,
-		}); err != nil {
-			s.logger.Warn("queue delete op", "message", msg.ID, "error", err)
-		}
-	}
-	if acct.ReceiveProtocol == "pop3" && acct.Pop3DeleteOnServer && msg.Pop3Uidl != nil {
-		payload, _ := json.Marshal(map[string]string{"uidl": *msg.Pop3Uidl})
-		if _, err := s.store.EnqueuePendingOp(ctx, sqlcgen.EnqueuePendingOpParams{
-			ID: uuid.MustParse(platform.NewID()), AccountID: msg.AccountID, MailboxID: &msg.MailboxID,
-			Kind: "pop3_delete", Payload: payload,
-		}); err != nil {
-			s.logger.Warn("queue pop3 delete op", "message", msg.ID, "error", err)
-		}
-	}
-	if err := s.DeleteLocal(ctx, msg); err != nil {
+func deleteMessageRow(ctx context.Context, q *sqlcgen.Queries, id uuid.UUID) error {
+	if err := q.DeleteMessage(ctx, id); err != nil {
 		return err
 	}
-	s.refreshMailboxCounts(ctx, msg.MailboxID)
-	return nil
+	_, err := q.EnqueueSearchJob(ctx, sqlcgen.EnqueueSearchJobParams{ID: uuid.MustParse(platform.NewID()), MessageID: id, Op: "delete"})
+	return err
 }
 
 // DeleteLocal removes the row and queues a search deletion.
@@ -485,10 +520,7 @@ func (s *Service) deleteLocal(ctx context.Context, msg sqlcgen.Message, allPrese
 			}
 		}
 		for _, row := range removed {
-			if err := q.DeleteMessage(ctx, row.ID); err != nil {
-				return err
-			}
-			if _, err := q.EnqueueSearchJob(ctx, sqlcgen.EnqueueSearchJobParams{ID: uuid.MustParse(platform.NewID()), MessageID: row.ID, Op: "delete"}); err != nil {
+			if err := deleteMessageRow(ctx, q, row.ID); err != nil {
 				return err
 			}
 		}

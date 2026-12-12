@@ -143,8 +143,28 @@ func TestIMAPDeleteMovesToTrash(t *testing.T) {
 	if len(rows) != 1 {
 		t.Fatalf("inbox messages = %d, want 1", len(rows))
 	}
+	assertQueueFailure := func(source sqlcgen.Mailbox) {
+		t.Helper()
+		if _, err := st.Pool().Exec(ctx, `DELETE FROM search_jobs; ALTER TABLE pending_ops ADD CONSTRAINT reject_op CHECK(false)`); err != nil {
+			t.Fatal(err)
+		}
+		if err := messages.Delete(ctx, rows[0].ID); err == nil {
+			t.Fatal("queue failure reported as successful deletion")
+		}
+		current, err := st.GetMessage(ctx, rows[0].ID)
+		if err != nil || current.MailboxID != source.ID || current.Uid == nil {
+			t.Fatalf("queue failure lost source message: %v", err)
+		}
+		if _, err := st.Pool().Exec(ctx, `ALTER TABLE pending_ops DROP CONSTRAINT reject_op`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertQueueFailure(inbox)
 	if err := messages.Delete(ctx, rows[0].ID); err != nil {
 		t.Fatal(err)
+	}
+	if n, err := st.CountPendingSearchJobs(ctx); err != nil || n != 1 {
+		t.Fatalf("move search jobs=%d err=%v", n, err)
 	}
 	got, err := st.GetMessage(ctx, rows[0].ID)
 	if err != nil {
@@ -194,6 +214,9 @@ func TestIMAPDeleteMovesToTrash(t *testing.T) {
 	// A server that never reports the destination UID leaves the moved row
 	// UID-less. The destination sync must adopt that row by Message-ID instead
 	// of inserting a second copy.
+	if _, err := st.Pool().Exec(ctx, `DELETE FROM search_jobs`); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.UpdateMessageUID(ctx, sqlcgen.UpdateMessageUIDParams{ID: rows[0].ID, Uid: nil}); err != nil {
 		t.Fatal(err)
 	}
@@ -211,6 +234,10 @@ func TestIMAPDeleteMovesToTrash(t *testing.T) {
 		t.Fatal("adopted message has no destination uid")
 	}
 
+	if n, err := st.CountPendingSearchJobs(ctx); err != nil || n != 1 {
+		t.Fatalf("adopted move search jobs=%d err=%v", n, err)
+	}
+	assertQueueFailure(trash)
 	// Deleting a message that is already in Trash permanently removes it and
 	// queues the matching IMAP delete.
 	if err := messages.Delete(ctx, rows[0].ID); err != nil {

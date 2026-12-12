@@ -56,6 +56,9 @@ ON CONFLICT (mailbox_id, pop3_uidl) WHERE pop3_uidl IS NOT NULL DO UPDATE SET
     updated_at = now()
 RETURNING *;
 
+-- name: LockMessage :one
+SELECT * FROM messages WHERE id=$1 FOR UPDATE;
+
 -- name: GetMessage :one
 SELECT * FROM messages WHERE id = $1;
 
