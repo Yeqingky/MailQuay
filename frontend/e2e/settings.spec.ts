@@ -28,7 +28,10 @@ test('deep links to a settings group and filters the navigation', async ({ page 
   await expect(filter).toBeFocused();
   await filter.fill('oauth');
 
-  await page.getByRole('link', { name: 'OAuth applications', exact: true }).click();
+  const navigation = page.getByRole('navigation', { name: 'Settings' });
+  await expect(navigation.getByText('OAuth applications', { exact: true })).toBeVisible();
+  await expect(navigation.getByRole('link')).toHaveCount(1);
+  await navigation.getByRole('link', { name: 'Client credentials', exact: true }).click();
   await expect(page).toHaveURL(/\/settings\/oauth$/);
   await expect(page.getByRole('heading', { name: 'OAuth applications' })).toBeVisible();
 
