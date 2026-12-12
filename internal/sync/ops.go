@@ -327,7 +327,7 @@ func (s *Service) processPOP3AccountOps(ctx context.Context, acct sqlcgen.Accoun
 	}
 	deletions := make([]sqlcgen.PendingOp, 0, len(ops))
 	for _, op := range ops {
-		if op.Kind == "pop3_delete" {
+		if op.Kind == "pop3_delete" && acct.Pop3DeleteOnServer {
 			deletions = append(deletions, op)
 		} else {
 			_ = s.store.CompletePendingOp(ctx, op.ID)
@@ -353,7 +353,7 @@ func (s *Service) processPOP3AccountOps(ctx context.Context, acct sqlcgen.Accoun
 	for _, info := range infos {
 		byUIDL[info.UIDL] = info.Number
 	}
-	comitted := false
+	var accepted []sqlcgen.PendingOp
 	for _, op := range deletions {
 		var payload struct {
 			UIDL string `json:"uidl"`
@@ -368,15 +368,21 @@ func (s *Service) processPOP3AccountOps(ctx context.Context, acct sqlcgen.Accoun
 			s.retryOp(ctx, op, err)
 			continue
 		}
-		comitted = true
+		accepted = append(accepted, op)
 	}
-	if comitted {
-		if err := client.Quit(ctx); err != nil {
+	if len(accepted) == 0 {
+		return nil
+	}
+	if err := client.Quit(ctx); err != nil {
+		for _, op := range accepted {
+			s.retryOp(ctx, op, err)
+		}
+		return err
+	}
+	for _, op := range accepted {
+		if err := s.store.CompletePendingOp(ctx, op.ID); err != nil {
 			return err
 		}
-	}
-	for _, op := range deletions {
-		_ = s.store.CompletePendingOp(ctx, op.ID)
 	}
 	return nil
 }

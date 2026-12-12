@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/Yeqingky/MailQuay/internal/account"
 	"github.com/Yeqingky/MailQuay/internal/config"
 	"github.com/Yeqingky/MailQuay/internal/crypto"
@@ -38,9 +40,11 @@ type pop3Message struct {
 }
 
 type pop3Server struct {
-	messages []pop3Message
-	mu       sync.Mutex
-	deleted  map[int]bool
+	messages     []pop3Message
+	mu           sync.Mutex
+	deleted      map[int]bool
+	rejectDelete int
+	rejectQuit   bool
 }
 
 func (s *pop3Server) serve(t *testing.T, ln net.Listener) {
@@ -130,9 +134,28 @@ func (s *pop3Server) handle(t *testing.T, conn net.Conn) {
 		case "DELE":
 			var n int
 			fmt.Sscanf(fields[1], "%d", &n)
+			s.mu.Lock()
+			reject := s.rejectDelete == n
+			s.mu.Unlock()
+			if reject {
+				write("-ERR failed DELE")
+				continue
+			}
 			deleted[n] = true
 			write("+OK")
 		case "QUIT":
+			s.mu.Lock()
+			if s.rejectQuit {
+				s.mu.Unlock()
+				return
+			}
+			if s.deleted == nil {
+				s.deleted = map[int]bool{}
+			}
+			for n := range deleted {
+				s.deleted[n] = true
+			}
+			s.mu.Unlock()
 			write("+OK bye")
 			return
 		default:
@@ -228,5 +251,53 @@ func TestPOP3InitialSync(t *testing.T) {
 	count, _ := st.CountMessagesInMailbox(ctx, inbox.ID)
 	if count != 2 {
 		t.Fatalf("after second POP3 sync count = %d", count)
+	}
+
+	if _, err := st.Pool().Exec(ctx, `UPDATE accounts SET pop3_delete_on_server=true`); err != nil {
+		t.Fatal(err)
+	}
+	for _, uidl := range []string{"uidl-one", "uidl-two", "gone"} {
+		if _, err := st.EnqueuePendingOp(ctx, sqlcgen.EnqueuePendingOpParams{ID: uuid.New(), AccountID: acct.ID, Kind: "pop3_delete", Payload: []byte(fmt.Sprintf(`{"uidl":%q}`, uidl))}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fake.mu.Lock()
+	fake.rejectDelete = 2
+	fake.mu.Unlock()
+	if err := syncer.ProcessOpsNow(ctx, acct.ID); err != nil {
+		t.Fatal(err)
+	}
+	var pending int
+	if err := st.Pool().QueryRow(ctx, `SELECT count(*) FROM pending_ops WHERE payload->>'uidl'='uidl-two' AND attempts=1 AND status='pending'`).Scan(&pending); err != nil || pending != 1 {
+		t.Fatalf("failed DELE retries=%d err=%v", pending, err)
+	}
+	fake.mu.Lock()
+	committed := fake.deleted[1] && !fake.deleted[2]
+	fake.rejectDelete = 0
+	fake.rejectQuit = true
+	fake.mu.Unlock()
+	if !committed {
+		t.Fatal("successful DELE missing at QUIT")
+	}
+	if _, err := st.Pool().Exec(ctx, `UPDATE pending_ops SET next_attempt_at=now()`); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncer.ProcessOpsNow(ctx, acct.ID); err == nil {
+		t.Fatal("expected interrupted QUIT")
+	}
+	if err := st.Pool().QueryRow(ctx, `SELECT count(*) FROM pending_ops`).Scan(&pending); err != nil || pending != 1 {
+		t.Fatalf("pending after disconnect=%d err=%v", pending, err)
+	}
+	fake.mu.Lock()
+	fake.rejectQuit = false
+	fake.mu.Unlock()
+	if _, err := st.Pool().Exec(ctx, `UPDATE pending_ops SET next_attempt_at=now()`); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncer.ProcessOpsNow(ctx, acct.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Pool().QueryRow(ctx, `SELECT count(*) FROM pending_ops`).Scan(&pending); err != nil || pending != 0 {
+		t.Fatalf("pending after retry=%d err=%v", pending, err)
 	}
 }
