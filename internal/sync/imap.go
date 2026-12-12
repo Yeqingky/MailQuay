@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/Yeqingky/MailQuay/internal/account"
 	"github.com/Yeqingky/MailQuay/internal/imapclient"
@@ -202,10 +203,8 @@ func (s *Service) syncIMAPMailbox(ctx context.Context, client *imapclient.Client
 		if len(envelopes) != len(batch) {
 			return fmt.Errorf("incomplete UID fetch: received %d of %d", len(envelopes), len(batch))
 		}
-		for _, env := range envelopes {
-			if err := s.storeIMAPEnvelope(ctx, acct, mb, env, bulk); err != nil {
-				return fmt.Errorf("store UID %d: %w", env.UID, err)
-			}
+		if err := s.storeEnvelopeBatch(ctx, acct, mb, envelopes, bulk); err != nil {
+			return err
 		}
 		done += len(batch)
 		s.updateTask(ctx, taskType, &acct.ID, int32(done), int32(len(uids)), "syncing "+mb.Path)
@@ -363,7 +362,35 @@ func (s *Service) applyFlagUpdates(ctx context.Context, mb sqlcgen.Mailbox, upda
 	}
 }
 
-func (s *Service) storeIMAPEnvelope(ctx context.Context, acct sqlcgen.Account, mb sqlcgen.Mailbox, env imapclient.Envelope, bulk *bulkEvents) error {
+func (s *Service) storeEnvelopeBatch(ctx context.Context, acct sqlcgen.Account, mb sqlcgen.Mailbox, envelopes []imapclient.Envelope, bulk *bulkEvents) error {
+	inserted := make([]sqlcgen.Message, 0, len(envelopes))
+	err := s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
+		for _, env := range envelopes {
+			row, err := storeIMAPEnvelope(ctx, q, acct, mb, env)
+			if err != nil {
+				return fmt.Errorf("store UID %d: %w", env.UID, err)
+			}
+			if row != nil {
+				inserted = append(inserted, *row)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, row := range inserted {
+		if bulk == nil {
+			s.hub.Publish("message.new", messageEventPayload(row, acct, mb))
+		} else if bulk.due() {
+			s.hub.Publish("mailbox.updated", mailboxProgressEvent(mb, acct))
+		}
+		s.maybePrefetch(acct, mb, row)
+	}
+	return nil
+}
+
+func storeIMAPEnvelope(ctx context.Context, q *sqlcgen.Queries, acct sqlcgen.Account, mb sqlcgen.Mailbox, env imapclient.Envelope) (*sqlcgen.Message, error) {
 	uid := int64(env.UID)
 	dedupe := message.DedupeKey(env.GMailID, env.MessageID, "", mb.ID.String(), &uid)
 	fromJSON, _ := json.Marshal(addressMap(env.From))
@@ -378,25 +405,27 @@ func (s *Service) storeIMAPEnvelope(ctx context.Context, acct sqlcgen.Account, m
 	// destination UID. Servers without UIDPLUS never report it, so the moved
 	// row is still waiting here; adopt it instead of storing a second copy.
 	if env.GMailID == "" && env.MessageID != "" {
-		if stub, err := s.store.FindMovedMessageByHeader(ctx, sqlcgen.FindMovedMessageByHeaderParams{
+		if stub, err := q.FindMovedMessageByHeader(ctx, sqlcgen.FindMovedMessageByHeaderParams{
 			MailboxID: mb.ID, MessageIDHeader: env.MessageID,
 		}); err == nil {
-			if err := s.store.UpdateMessageUID(ctx, sqlcgen.UpdateMessageUIDParams{ID: stub.ID, Uid: &uid}); err != nil {
-				return fmt.Errorf("adopt moved message: %w", err)
+			if err := q.UpdateMessageUID(ctx, sqlcgen.UpdateMessageUIDParams{ID: stub.ID, Uid: &uid}); err != nil {
+				return nil, fmt.Errorf("adopt moved message: %w", err)
 			}
-			if err := s.store.UpdateMessageFlags(ctx, sqlcgen.UpdateMessageFlagsParams{
+			if err := q.UpdateMessageFlags(ctx, sqlcgen.UpdateMessageFlagsParams{
 				ID: stub.ID, Flags: emptyIfNil(env.Flags), Keywords: stub.Keywords,
 				Modseq: int64Ptr(int64(env.ModSeq)),
 			}); err != nil {
-				return fmt.Errorf("adopt moved message flags: %w", err)
+				return nil, fmt.Errorf("adopt moved message flags: %w", err)
 			}
 			stubKey := message.DedupeKey(env.GMailID, env.MessageID, stub.RawSha256, mb.ID.String(), &uid)
 			if stubKey != stub.DedupeKey {
-				if err := s.store.SetMessageDedupeKey(ctx, sqlcgen.SetMessageDedupeKeyParams{ID: stub.ID, DedupeKey: stubKey}); err != nil {
-					return fmt.Errorf("adopt moved message key: %w", err)
+				if err := q.SetMessageDedupeKey(ctx, sqlcgen.SetMessageDedupeKeyParams{ID: stub.ID, DedupeKey: stubKey}); err != nil {
+					return nil, fmt.Errorf("adopt moved message key: %w", err)
 				}
 			}
-			return nil
+			return nil, nil
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
 		}
 	}
 	var sentAt *time.Time
@@ -414,38 +443,25 @@ func (s *Service) storeIMAPEnvelope(ctx context.Context, acct sqlcgen.Account, m
 		Flags: emptyIfNil(env.Flags), Keywords: []string{}, LocalFlag: false, PreservedAt: nil,
 		Snippet: "", HasAttachments: false, RawSha256: "", BodyState: "missing", AttachmentsState: "missing",
 	}
-	var inserted sqlcgen.Message
-	err := s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
-		threadID, err := message.ResolveThread(ctx, q, acct.ID, env.InReplyTo, env.References, env.Subject, env.MessageID, received)
-		if err != nil {
-			return err
-		}
-		msg.ThreadID = threadID
-		row, err := q.InsertMessage(ctx, msg)
-		if err != nil {
-			return err
-		}
-		inserted = row
-		if threadID != nil {
-			if err := q.IncrementThread(ctx, sqlcgen.IncrementThreadParams{ID: *threadID, LastMessageAt: received}); err != nil {
-				return err
-			}
-		}
-		_, err = q.EnqueueSearchJob(ctx, sqlcgen.EnqueueSearchJobParams{
-			ID: uuid.MustParse(platform.NewID()), MessageID: row.ID, Op: "index",
-		})
-		return err
-	})
+	threadID, err := message.ResolveThread(ctx, q, acct.ID, env.InReplyTo, env.References, env.Subject, env.MessageID, received)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if bulk == nil {
-		s.hub.Publish("message.new", messageEventPayload(inserted, acct, mb))
-	} else if bulk.due() {
-		s.hub.Publish("mailbox.updated", mailboxProgressEvent(mb, acct))
+	msg.ThreadID = threadID
+	row, err := q.InsertMessage(ctx, msg)
+	if err != nil {
+		return nil, err
 	}
-	s.maybePrefetch(acct, mb, inserted)
-	return nil
+
+	if threadID != nil {
+		if err := q.IncrementThread(ctx, sqlcgen.IncrementThreadParams{ID: *threadID, LastMessageAt: received}); err != nil {
+			return nil, err
+		}
+	}
+	_, err = q.EnqueueSearchJob(ctx, sqlcgen.EnqueueSearchJobParams{
+		ID: uuid.MustParse(platform.NewID()), MessageID: row.ID, Op: "index",
+	})
+	return &row, err
 }
 
 func (s *Service) maybePrefetch(acct sqlcgen.Account, mb sqlcgen.Mailbox, msg sqlcgen.Message) {
