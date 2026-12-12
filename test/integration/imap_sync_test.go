@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"net"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -76,7 +77,7 @@ func TestIMAPInitialSyncAndBodyFetch(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw1 := []byte("From: Alice <alice@example.com>\r\nTo: bob@example.com\r\nSubject: First\r\nMessage-ID: <one@example.com>\r\nDate: Mon, 20 Oct 2025 10:00:00 +0000\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nfirst body needle\r\n")
-	raw2 := []byte("From: Carol <carol@example.com>\r\nTo: bob@example.com\r\nSubject: Re: First\r\nMessage-ID: <two@example.com>\r\nIn-Reply-To: <one@example.com>\r\nReferences: <one@example.com>\r\nDate: Mon, 20 Oct 2025 11:00:00 +0000\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nsecond body\r\n")
+	raw2 := []byte(strings.ReplaceAll(multipartFixture, "\n", "\r\n"))
 	if _, err := seed.Append(ctx, "INBOX", []string{"\\Seen"}, time.Now(), raw1); err != nil {
 		t.Fatal(err)
 	}
@@ -160,6 +161,38 @@ func TestIMAPInitialSyncAndBodyFetch(t *testing.T) {
 	if !body.FetchedFromServer {
 		t.Fatal("first body read should fetch from the server")
 	}
+	for _, row := range rows {
+		if row.ID == firstID {
+			continue
+		}
+		body, err := messages.Body(ctx, row.ID, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(body.HTML, "cid:logo") || len(body.Attachments) != 2 {
+			t.Fatalf("partial MIME: %+v", body)
+		}
+		stored, err := st.GetMessage(ctx, row.ID)
+		if err != nil || stored.RawSha256 != "" {
+			t.Fatal("partial body cached as original", err)
+		}
+		for _, att := range body.Attachments {
+			if att.PartPath == "1.2" && att.Sha256 != "" {
+				continue
+			}
+			if att.PartPath != "2" || att.Sha256 != "" || att.Filename != "doc.pdf" {
+				t.Fatalf("unexpected part %+v", att)
+			}
+			pdf, err := syncer.AttachmentBytes(ctx, stored, att)
+			if err != nil || !strings.HasPrefix(string(pdf), "%PDF") {
+				t.Fatalf("on demand attachment: %q %v", pdf, err)
+			}
+		}
+		original, err := messages.Raw(ctx, row.ID)
+		if err != nil || string(original) != string(raw2) {
+			t.Fatalf("original MIME differs: %v", err)
+		}
+	}
 	// Second sync must be idempotent.
 	if err := syncer.SyncNow(ctx, acct.ID); err != nil {
 		t.Fatal(err)
@@ -225,3 +258,37 @@ func resetSchema(t *testing.T, ctx context.Context, dsn string) {
 		t.Fatal(err)
 	}
 }
+
+const multipartFixture = `From: Carol <carol@example.com>
+To: Bob <bob@example.com>
+Date: Mon, 20 Oct 2025 11:00:00 +0000
+Subject: Re: First
+Message-ID: <two@example.com>
+In-Reply-To: <one@example.com>
+References: <one@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="mixed"
+
+--mixed
+Content-Type: multipart/related; boundary="related"
+
+--related
+Content-Type: text/html; charset=utf-8
+
+<html><body>second body<img src="cid:logo" alt="logo"></body></html>
+--related
+Content-Type: image/png
+Content-ID: <logo>
+Content-Transfer-Encoding: base64
+Content-Disposition: inline; filename="logo.png"
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==
+--related--
+--mixed
+Content-Type: application/pdf; name="doc.pdf"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="doc.pdf"
+
+JVBERi0xLjQKJSVFT0YK
+--mixed--
+`

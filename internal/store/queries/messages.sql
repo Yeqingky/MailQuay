@@ -286,7 +286,7 @@ WHERE m.uid IS NULL
 SELECT id, pop3_uidl FROM messages WHERE mailbox_id = $1 AND pop3_uidl IS NOT NULL;
 
 -- name: ClearMessageBodyCache :exec
-UPDATE messages SET raw_sha256 = '', body_state = 'missing', attachments_state = 'missing', updated_at = now()
+UPDATE messages SET raw_sha256 = '', body_sha256 = '', body_state = 'missing', attachments_state = 'missing', updated_at = now()
 WHERE account_id = sqlc.arg(account_id) AND NOT local_flag AND preserved_at IS NULL
   AND (sqlc.narg(mailbox_id)::uuid IS NULL OR mailbox_id = sqlc.narg(mailbox_id)::uuid);
 
@@ -330,3 +330,7 @@ SELECT uid::bigint FROM messages WHERE mailbox_id=sqlc.arg(mailbox_id) AND uid >
 
 -- name: HasMovedMessages :one
 SELECT EXISTS (SELECT 1 FROM messages WHERE mailbox_id=$1 AND uid IS NULL AND message_id_header <> '');
+
+-- name: SetPartialBody :execrows
+UPDATE messages SET body_sha256=$2, body_state='cached', updated_at=now()
+WHERE id=$1 AND raw_sha256='' AND NOT local_flag AND preserved_at IS NULL;

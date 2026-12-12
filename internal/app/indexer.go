@@ -247,10 +247,14 @@ func (i *Indexer) retryJob(ctx context.Context, job sqlcgen.SearchJob, cause err
 
 func (i *Indexer) documentForMessage(ctx context.Context, msg sqlcgen.Message) (search.Document, error) {
 	body := ""
-	if msg.RawSha256 != "" {
-		if text, err := i.blobs.ReadText(msg.RawSha256); err == nil {
+	sha := msg.RawSha256
+	if sha == "" {
+		sha = msg.BodySha256
+	}
+	if sha != "" {
+		if text, err := i.blobs.ReadText(sha); err == nil {
 			body = string(text)
-		} else if raw, err := i.readBlob(msg.RawSha256); err == nil {
+		} else if raw, err := i.readBlob(sha); err == nil {
 			parsed, err := mime.Parse(raw, mime.Options{MaxAttachmentBytes: 25 << 20})
 			if err == nil {
 				body = parsed.Text

@@ -58,7 +58,7 @@ func (q *Queries) IncrementThread(ctx context.Context, arg IncrementThreadParams
 }
 
 const listThreadMessages = `-- name: ListThreadMessages :many
-SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at FROM messages WHERE thread_id = $1 ORDER BY sent_at NULLS LAST, received_at
+SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at, body_sha256 FROM messages WHERE thread_id = $1 ORDER BY sent_at NULLS LAST, received_at
 `
 
 func (q *Queries) ListThreadMessages(ctx context.Context, threadID *uuid.UUID) ([]Message, error) {
@@ -102,6 +102,7 @@ func (q *Queries) ListThreadMessages(ctx context.Context, threadID *uuid.UUID) (
 			&i.AttachmentsState,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.BodySha256,
 		); err != nil {
 			return nil, err
 		}

@@ -60,7 +60,7 @@ func (q *Queries) ClearMessageAttachmentCache(ctx context.Context, arg ClearMess
 }
 
 const clearMessageBodyCache = `-- name: ClearMessageBodyCache :exec
-UPDATE messages SET raw_sha256 = '', body_state = 'missing', attachments_state = 'missing', updated_at = now()
+UPDATE messages SET raw_sha256 = '', body_sha256 = '', body_state = 'missing', attachments_state = 'missing', updated_at = now()
 WHERE account_id = $1 AND NOT local_flag AND preserved_at IS NULL
   AND ($2::uuid IS NULL OR mailbox_id = $2::uuid)
 `
@@ -199,7 +199,7 @@ func (q *Queries) DeleteMessagesByMailbox(ctx context.Context, mailboxID uuid.UU
 }
 
 const findMessageByHeader = `-- name: FindMessageByHeader :one
-SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at FROM messages
+SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at, body_sha256 FROM messages
 WHERE account_id = $1
   AND lower(trim(both '<>' from message_id_header)) = lower($2)
   AND message_id_header <> ''
@@ -246,12 +246,13 @@ func (q *Queries) FindMessageByHeader(ctx context.Context, arg FindMessageByHead
 		&i.AttachmentsState,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.BodySha256,
 	)
 	return i, err
 }
 
 const findMessageByUID = `-- name: FindMessageByUID :one
-SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at FROM messages WHERE mailbox_id = $1 AND uid = $2
+SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at, body_sha256 FROM messages WHERE mailbox_id = $1 AND uid = $2
 `
 
 type FindMessageByUIDParams struct {
@@ -294,12 +295,13 @@ func (q *Queries) FindMessageByUID(ctx context.Context, arg FindMessageByUIDPara
 		&i.AttachmentsState,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.BodySha256,
 	)
 	return i, err
 }
 
 const findMessageReferencingHeader = `-- name: FindMessageReferencingHeader :one
-SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at FROM messages
+SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at, body_sha256 FROM messages
 WHERE account_id = $1
   AND (
       in_reply_to = $2::text
@@ -348,12 +350,13 @@ func (q *Queries) FindMessageReferencingHeader(ctx context.Context, arg FindMess
 		&i.AttachmentsState,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.BodySha256,
 	)
 	return i, err
 }
 
 const findMessageSharingReferences = `-- name: FindMessageSharingReferences :one
-SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at FROM messages
+SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at, body_sha256 FROM messages
 WHERE account_id = $1
   AND thread_id IS NOT NULL
   AND (
@@ -403,12 +406,13 @@ func (q *Queries) FindMessageSharingReferences(ctx context.Context, arg FindMess
 		&i.AttachmentsState,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.BodySha256,
 	)
 	return i, err
 }
 
 const findMessagesByHeaders = `-- name: FindMessagesByHeaders :many
-SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at FROM messages
+SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at, body_sha256 FROM messages
 WHERE account_id = $1
   AND message_id_header <> ''
   AND lower(trim(both '<>' from message_id_header)) = ANY($2::text[])
@@ -461,6 +465,7 @@ func (q *Queries) FindMessagesByHeaders(ctx context.Context, arg FindMessagesByH
 			&i.AttachmentsState,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.BodySha256,
 		); err != nil {
 			return nil, err
 		}
@@ -473,7 +478,7 @@ func (q *Queries) FindMessagesByHeaders(ctx context.Context, arg FindMessagesByH
 }
 
 const findMovedMessageByHeader = `-- name: FindMovedMessageByHeader :one
-SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at FROM messages
+SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at, body_sha256 FROM messages
 WHERE mailbox_id = $1 AND uid IS NULL
   AND message_id_header <> ''
   AND lower(trim(both '<>' from message_id_header)) = lower(trim(both '<>' from $2::text))
@@ -521,12 +526,13 @@ func (q *Queries) FindMovedMessageByHeader(ctx context.Context, arg FindMovedMes
 		&i.AttachmentsState,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.BodySha256,
 	)
 	return i, err
 }
 
 const getMessage = `-- name: GetMessage :one
-SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at FROM messages WHERE id = $1
+SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at, body_sha256 FROM messages WHERE id = $1
 `
 
 func (q *Queries) GetMessage(ctx context.Context, id uuid.UUID) (Message, error) {
@@ -564,12 +570,13 @@ func (q *Queries) GetMessage(ctx context.Context, id uuid.UUID) (Message, error)
 		&i.AttachmentsState,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.BodySha256,
 	)
 	return i, err
 }
 
 const getMessagesByDedupe = `-- name: GetMessagesByDedupe :many
-SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at FROM messages WHERE account_id = $1 AND dedupe_key = $2
+SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at, body_sha256 FROM messages WHERE account_id = $1 AND dedupe_key = $2
 `
 
 type GetMessagesByDedupeParams struct {
@@ -618,6 +625,7 @@ func (q *Queries) GetMessagesByDedupe(ctx context.Context, arg GetMessagesByDedu
 			&i.AttachmentsState,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.BodySha256,
 		); err != nil {
 			return nil, err
 		}
@@ -672,7 +680,7 @@ ON CONFLICT (mailbox_id, uid) WHERE uid IS NOT NULL DO UPDATE SET
     snippet = EXCLUDED.snippet,
     has_attachments = EXCLUDED.has_attachments,
     updated_at = now()
-RETURNING id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at
+RETURNING id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at, body_sha256
 `
 
 type InsertMessageParams struct {
@@ -772,12 +780,13 @@ func (q *Queries) InsertMessage(ctx context.Context, arg InsertMessageParams) (M
 		&i.AttachmentsState,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.BodySha256,
 	)
 	return i, err
 }
 
 const listAllMessages = `-- name: ListAllMessages :many
-SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at FROM messages ORDER BY received_at
+SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at, body_sha256 FROM messages ORDER BY received_at
 `
 
 func (q *Queries) ListAllMessages(ctx context.Context) ([]Message, error) {
@@ -821,6 +830,7 @@ func (q *Queries) ListAllMessages(ctx context.Context) ([]Message, error) {
 			&i.AttachmentsState,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.BodySha256,
 		); err != nil {
 			return nil, err
 		}
@@ -895,7 +905,7 @@ func (q *Queries) ListMailboxIDsForDedupe(ctx context.Context, arg ListMailboxID
 }
 
 const listMailboxMessages = `-- name: ListMailboxMessages :many
-SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at FROM messages
+SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at, body_sha256 FROM messages
 WHERE mailbox_id = $1
   AND ($2::timestamptz IS NULL OR (received_at, id) < ($2::timestamptz, $3::uuid))
 ORDER BY received_at DESC, id DESC
@@ -955,6 +965,7 @@ func (q *Queries) ListMailboxMessages(ctx context.Context, arg ListMailboxMessag
 			&i.AttachmentsState,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.BodySha256,
 		); err != nil {
 			return nil, err
 		}
@@ -967,7 +978,7 @@ func (q *Queries) ListMailboxMessages(ctx context.Context, arg ListMailboxMessag
 }
 
 const listMailboxUnreadMessages = `-- name: ListMailboxUnreadMessages :many
-SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at FROM messages
+SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at, body_sha256 FROM messages
 WHERE mailbox_id = $1 AND NOT ('\Seen' = ANY(flags))
   AND ($2::timestamptz IS NULL OR (received_at, id) < ($2::timestamptz, $3::uuid))
 ORDER BY received_at DESC, id DESC
@@ -1027,6 +1038,7 @@ func (q *Queries) ListMailboxUnreadMessages(ctx context.Context, arg ListMailbox
 			&i.AttachmentsState,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.BodySha256,
 		); err != nil {
 			return nil, err
 		}
@@ -1039,7 +1051,7 @@ func (q *Queries) ListMailboxUnreadMessages(ctx context.Context, arg ListMailbox
 }
 
 const listMarkedForAccount = `-- name: ListMarkedForAccount :many
-SELECT m.id, m.account_id, m.mailbox_id, m.uid, m.pop3_uidl, m.modseq, m.message_id_header, m.provider_msg_id, m.dedupe_key, m.in_reply_to, m.references_list, m.thread_id, m.subject, m.from_addr, m.to_addrs, m.cc_addrs, m.bcc_addrs, m.sent_at, m.received_at, m.size, m.flags, m.keywords, m.local_flag, m.preserved_at, m.snippet, m.has_attachments, m.raw_sha256, m.body_state, m.attachments_state, m.created_at, m.updated_at FROM messages m WHERE m.account_id = $1 AND m.local_flag ORDER BY m.received_at DESC
+SELECT m.id, m.account_id, m.mailbox_id, m.uid, m.pop3_uidl, m.modseq, m.message_id_header, m.provider_msg_id, m.dedupe_key, m.in_reply_to, m.references_list, m.thread_id, m.subject, m.from_addr, m.to_addrs, m.cc_addrs, m.bcc_addrs, m.sent_at, m.received_at, m.size, m.flags, m.keywords, m.local_flag, m.preserved_at, m.snippet, m.has_attachments, m.raw_sha256, m.body_state, m.attachments_state, m.created_at, m.updated_at, m.body_sha256 FROM messages m WHERE m.account_id = $1 AND m.local_flag ORDER BY m.received_at DESC
 `
 
 func (q *Queries) ListMarkedForAccount(ctx context.Context, accountID uuid.UUID) ([]Message, error) {
@@ -1083,6 +1095,7 @@ func (q *Queries) ListMarkedForAccount(ctx context.Context, accountID uuid.UUID)
 			&i.AttachmentsState,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.BodySha256,
 		); err != nil {
 			return nil, err
 		}
@@ -1124,7 +1137,7 @@ func (q *Queries) ListMessageIDsByMailbox(ctx context.Context, mailboxID uuid.UU
 }
 
 const listMessageViewsForAccount = `-- name: ListMessageViewsForAccount :many
-SELECT m.id, m.account_id, m.mailbox_id, m.uid, m.pop3_uidl, m.modseq, m.message_id_header, m.provider_msg_id, m.dedupe_key, m.in_reply_to, m.references_list, m.thread_id, m.subject, m.from_addr, m.to_addrs, m.cc_addrs, m.bcc_addrs, m.sent_at, m.received_at, m.size, m.flags, m.keywords, m.local_flag, m.preserved_at, m.snippet, m.has_attachments, m.raw_sha256, m.body_state, m.attachments_state, m.created_at, m.updated_at, mb.role AS mailbox_role, mb.path AS mailbox_path
+SELECT m.id, m.account_id, m.mailbox_id, m.uid, m.pop3_uidl, m.modseq, m.message_id_header, m.provider_msg_id, m.dedupe_key, m.in_reply_to, m.references_list, m.thread_id, m.subject, m.from_addr, m.to_addrs, m.cc_addrs, m.bcc_addrs, m.sent_at, m.received_at, m.size, m.flags, m.keywords, m.local_flag, m.preserved_at, m.snippet, m.has_attachments, m.raw_sha256, m.body_state, m.attachments_state, m.created_at, m.updated_at, m.body_sha256, mb.role AS mailbox_role, mb.path AS mailbox_path
 FROM messages m JOIN mailboxes mb ON mb.id = m.mailbox_id
 WHERE m.account_id = $1
 ORDER BY m.received_at DESC
@@ -1162,6 +1175,7 @@ type ListMessageViewsForAccountRow struct {
 	AttachmentsState string          `json:"attachments_state"`
 	CreatedAt        time.Time       `json:"created_at"`
 	UpdatedAt        time.Time       `json:"updated_at"`
+	BodySha256       string          `json:"body_sha256"`
 	MailboxRole      string          `json:"mailbox_role"`
 	MailboxPath      string          `json:"mailbox_path"`
 }
@@ -1207,6 +1221,7 @@ func (q *Queries) ListMessageViewsForAccount(ctx context.Context, accountID uuid
 			&i.AttachmentsState,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.BodySha256,
 			&i.MailboxRole,
 			&i.MailboxPath,
 		); err != nil {
@@ -1221,7 +1236,7 @@ func (q *Queries) ListMessageViewsForAccount(ctx context.Context, accountID uuid
 }
 
 const listMessagesByIDs = `-- name: ListMessagesByIDs :many
-SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at FROM messages WHERE id = ANY($1::uuid[])
+SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at, body_sha256 FROM messages WHERE id = ANY($1::uuid[])
 `
 
 func (q *Queries) ListMessagesByIDs(ctx context.Context, ids []uuid.UUID) ([]Message, error) {
@@ -1265,6 +1280,7 @@ func (q *Queries) ListMessagesByIDs(ctx context.Context, ids []uuid.UUID) ([]Mes
 			&i.AttachmentsState,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.BodySha256,
 		); err != nil {
 			return nil, err
 		}
@@ -1277,7 +1293,7 @@ func (q *Queries) ListMessagesByIDs(ctx context.Context, ids []uuid.UUID) ([]Mes
 }
 
 const listMessagesByMailboxUID = `-- name: ListMessagesByMailboxUID :many
-SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at FROM messages
+SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at, body_sha256 FROM messages
 WHERE mailbox_id = $1 AND uid = $2::bigint
   AND id <> $3
 `
@@ -1329,6 +1345,7 @@ func (q *Queries) ListMessagesByMailboxUID(ctx context.Context, arg ListMessages
 			&i.AttachmentsState,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.BodySha256,
 		); err != nil {
 			return nil, err
 		}
@@ -1342,7 +1359,7 @@ func (q *Queries) ListMessagesByMailboxUID(ctx context.Context, arg ListMessages
 
 const listMessagesByRole = `-- name: ListMessagesByRole :many
 WITH ranked AS (
-    SELECT m.id, m.account_id, m.mailbox_id, m.uid, m.pop3_uidl, m.modseq, m.message_id_header, m.provider_msg_id, m.dedupe_key, m.in_reply_to, m.references_list, m.thread_id, m.subject, m.from_addr, m.to_addrs, m.cc_addrs, m.bcc_addrs, m.sent_at, m.received_at, m.size, m.flags, m.keywords, m.local_flag, m.preserved_at, m.snippet, m.has_attachments, m.raw_sha256, m.body_state, m.attachments_state, m.created_at, m.updated_at, row_number() OVER (
+    SELECT m.id, m.account_id, m.mailbox_id, m.uid, m.pop3_uidl, m.modseq, m.message_id_header, m.provider_msg_id, m.dedupe_key, m.in_reply_to, m.references_list, m.thread_id, m.subject, m.from_addr, m.to_addrs, m.cc_addrs, m.bcc_addrs, m.sent_at, m.received_at, m.size, m.flags, m.keywords, m.local_flag, m.preserved_at, m.snippet, m.has_attachments, m.raw_sha256, m.body_state, m.attachments_state, m.created_at, m.updated_at, m.body_sha256, row_number() OVER (
         PARTITION BY m.account_id, m.dedupe_key ORDER BY m.received_at DESC, m.id DESC
     ) AS rn
     FROM messages m
@@ -1350,7 +1367,7 @@ WITH ranked AS (
     WHERE mb.role = $4
       AND ($5::uuid IS NULL OR m.account_id = $5::uuid)
 )
-SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at, rn FROM ranked
+SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at, body_sha256, rn FROM ranked
 WHERE rn = 1
   AND ($1::timestamptz IS NULL OR (received_at, id) < ($1::timestamptz, $2::uuid))
 ORDER BY received_at DESC, id DESC
@@ -1397,6 +1414,7 @@ type ListMessagesByRoleRow struct {
 	AttachmentsState string          `json:"attachments_state"`
 	CreatedAt        time.Time       `json:"created_at"`
 	UpdatedAt        time.Time       `json:"updated_at"`
+	BodySha256       string          `json:"body_sha256"`
 	Rn               int64           `json:"rn"`
 }
 
@@ -1447,6 +1465,7 @@ func (q *Queries) ListMessagesByRole(ctx context.Context, arg ListMessagesByRole
 			&i.AttachmentsState,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.BodySha256,
 			&i.Rn,
 		); err != nil {
 			return nil, err
@@ -1460,7 +1479,7 @@ func (q *Queries) ListMessagesByRole(ctx context.Context, arg ListMessagesByRole
 }
 
 const listMessagesForCleanup = `-- name: ListMessagesForCleanup :many
-SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at FROM messages WHERE account_id = $1 AND preserved_at IS NULL
+SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at, body_sha256 FROM messages WHERE account_id = $1 AND preserved_at IS NULL
 `
 
 func (q *Queries) ListMessagesForCleanup(ctx context.Context, accountID uuid.UUID) ([]Message, error) {
@@ -1504,6 +1523,7 @@ func (q *Queries) ListMessagesForCleanup(ctx context.Context, accountID uuid.UUI
 			&i.AttachmentsState,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.BodySha256,
 		); err != nil {
 			return nil, err
 		}
@@ -1516,7 +1536,7 @@ func (q *Queries) ListMessagesForCleanup(ctx context.Context, accountID uuid.UUI
 }
 
 const listMessagesOlderThan = `-- name: ListMessagesOlderThan :many
-SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at FROM messages
+SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at, body_sha256 FROM messages
 WHERE account_id = $1 AND received_at < $2 AND NOT local_flag AND preserved_at IS NULL
 `
 
@@ -1566,6 +1586,7 @@ func (q *Queries) ListMessagesOlderThan(ctx context.Context, arg ListMessagesOld
 			&i.AttachmentsState,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.BodySha256,
 		); err != nil {
 			return nil, err
 		}
@@ -1607,7 +1628,7 @@ func (q *Queries) ListPOP3Messages(ctx context.Context, mailboxID uuid.UUID) ([]
 }
 
 const listRecentMessagesForAccount = `-- name: ListRecentMessagesForAccount :many
-SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at FROM messages WHERE account_id = $1 ORDER BY received_at DESC LIMIT $2
+SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at, body_sha256 FROM messages WHERE account_id = $1 ORDER BY received_at DESC LIMIT $2
 `
 
 type ListRecentMessagesForAccountParams struct {
@@ -1656,6 +1677,7 @@ func (q *Queries) ListRecentMessagesForAccount(ctx context.Context, arg ListRece
 			&i.AttachmentsState,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.BodySha256,
 		); err != nil {
 			return nil, err
 		}
@@ -1668,7 +1690,7 @@ func (q *Queries) ListRecentMessagesForAccount(ctx context.Context, arg ListRece
 }
 
 const listSearchableMessages = `-- name: ListSearchableMessages :many
-SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at FROM messages ORDER BY received_at
+SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at, body_sha256 FROM messages ORDER BY received_at
 `
 
 func (q *Queries) ListSearchableMessages(ctx context.Context) ([]Message, error) {
@@ -1712,6 +1734,7 @@ func (q *Queries) ListSearchableMessages(ctx context.Context) ([]Message, error)
 			&i.AttachmentsState,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.BodySha256,
 		); err != nil {
 			return nil, err
 		}
@@ -1801,7 +1824,7 @@ func (q *Queries) ListUIDsFrom(ctx context.Context, arg ListUIDsFromParams) ([]i
 
 const listUnifiedMessages = `-- name: ListUnifiedMessages :many
 WITH ranked AS (
-    SELECT m.id, m.account_id, m.mailbox_id, m.uid, m.pop3_uidl, m.modseq, m.message_id_header, m.provider_msg_id, m.dedupe_key, m.in_reply_to, m.references_list, m.thread_id, m.subject, m.from_addr, m.to_addrs, m.cc_addrs, m.bcc_addrs, m.sent_at, m.received_at, m.size, m.flags, m.keywords, m.local_flag, m.preserved_at, m.snippet, m.has_attachments, m.raw_sha256, m.body_state, m.attachments_state, m.created_at, m.updated_at, row_number() OVER (
+    SELECT m.id, m.account_id, m.mailbox_id, m.uid, m.pop3_uidl, m.modseq, m.message_id_header, m.provider_msg_id, m.dedupe_key, m.in_reply_to, m.references_list, m.thread_id, m.subject, m.from_addr, m.to_addrs, m.cc_addrs, m.bcc_addrs, m.sent_at, m.received_at, m.size, m.flags, m.keywords, m.local_flag, m.preserved_at, m.snippet, m.has_attachments, m.raw_sha256, m.body_state, m.attachments_state, m.created_at, m.updated_at, m.body_sha256, row_number() OVER (
         PARTITION BY m.account_id, m.dedupe_key
         ORDER BY CASE mb.role
             WHEN 'inbox' THEN 0 WHEN 'custom' THEN 1 WHEN 'junk' THEN 2
@@ -1816,7 +1839,7 @@ WITH ranked AS (
       AND ($7::boolean = true OR m.preserved_at IS NULL)
       AND ($6::boolean = true OR mb.role NOT IN ('sent', 'drafts', 'trash'))
 )
-SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at, rn FROM ranked
+SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at, body_sha256, rn FROM ranked
 WHERE rn = 1
   AND ($1::timestamptz IS NULL OR (received_at, id) < ($1::timestamptz, $2::uuid))
 ORDER BY received_at DESC, id DESC
@@ -1865,6 +1888,7 @@ type ListUnifiedMessagesRow struct {
 	AttachmentsState string          `json:"attachments_state"`
 	CreatedAt        time.Time       `json:"created_at"`
 	UpdatedAt        time.Time       `json:"updated_at"`
+	BodySha256       string          `json:"body_sha256"`
 	Rn               int64           `json:"rn"`
 }
 
@@ -1917,6 +1941,7 @@ func (q *Queries) ListUnifiedMessages(ctx context.Context, arg ListUnifiedMessag
 			&i.AttachmentsState,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.BodySha256,
 			&i.Rn,
 		); err != nil {
 			return nil, err
@@ -2093,6 +2118,24 @@ func (q *Queries) SetMessagesThread(ctx context.Context, arg SetMessagesThreadPa
 	return err
 }
 
+const setPartialBody = `-- name: SetPartialBody :execrows
+UPDATE messages SET body_sha256=$2, body_state='cached', updated_at=now()
+WHERE id=$1 AND raw_sha256='' AND NOT local_flag AND preserved_at IS NULL
+`
+
+type SetPartialBodyParams struct {
+	ID         uuid.UUID `json:"id"`
+	BodySha256 string    `json:"body_sha256"`
+}
+
+func (q *Queries) SetPartialBody(ctx context.Context, arg SetPartialBodyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setPartialBody, arg.ID, arg.BodySha256)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const updateFlagsByDedupe = `-- name: UpdateFlagsByDedupe :exec
 UPDATE messages SET flags = $3, keywords = $4, updated_at = now()
 WHERE account_id = $1 AND dedupe_key = $2
@@ -2200,7 +2243,7 @@ ON CONFLICT (mailbox_id, pop3_uidl) WHERE pop3_uidl IS NOT NULL DO UPDATE SET
     size = EXCLUDED.size,
     has_attachments = EXCLUDED.has_attachments,
     updated_at = now()
-RETURNING id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at
+RETURNING id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at, body_sha256
 `
 
 type UpsertPOP3MessageParams struct {
@@ -2286,6 +2329,7 @@ func (q *Queries) UpsertPOP3Message(ctx context.Context, arg UpsertPOP3MessagePa
 		&i.AttachmentsState,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.BodySha256,
 	)
 	return i, err
 }

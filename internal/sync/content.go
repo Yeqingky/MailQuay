@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
+
 	"time"
 
 	"github.com/google/uuid"
@@ -13,6 +13,7 @@ import (
 	"github.com/Yeqingky/MailQuay/internal/message"
 	"github.com/Yeqingky/MailQuay/internal/mime"
 	"github.com/Yeqingky/MailQuay/internal/netpace"
+	"github.com/Yeqingky/MailQuay/internal/platform"
 	"github.com/Yeqingky/MailQuay/internal/store/sqlcgen"
 )
 
@@ -22,14 +23,22 @@ func (s *Service) Body(ctx context.Context, msg sqlcgen.Message, force bool) (me
 	if err != nil {
 		return message.Body{}, fmt.Errorf("load account: %w", err)
 	}
-	if !force && acct.DownloadScope != "headers" && msg.RawSha256 != "" && msg.BodyState == "cached" && s.storage.HasBlob(msg.RawSha256) {
-		raw, err := s.readBlob(msg.RawSha256)
+	part := ""
+	sha := msg.RawSha256
+	if acct.ReceiveProtocol == "imap" && acct.DownloadScope == "full_no_attachments" && !msg.LocalFlag && msg.PreservedAt == nil {
+		part = "body"
+		if sha == "" {
+			sha = msg.BodySha256
+		}
+	}
+	if !force && (acct.DownloadScope != "headers" || msg.LocalFlag || msg.PreservedAt != nil) && sha != "" && msg.BodyState == "cached" && s.storage.HasBlob(sha) {
+		raw, err := s.readBlob(sha)
 		if err != nil {
 			return message.Body{}, err
 		}
 		return s.presentBody(ctx, msg, raw, false)
 	}
-	raw, err := s.fetchRaw(ctx, acct, msg)
+	raw, err := s.fetchContent(ctx, acct, msg, part)
 	if err != nil {
 		return message.Body{}, err
 	}
@@ -45,7 +54,7 @@ func (s *Service) Raw(ctx context.Context, msg sqlcgen.Message) ([]byte, error) 
 	if err != nil {
 		return nil, fmt.Errorf("load account: %w", err)
 	}
-	return s.fetchRaw(ctx, acct, msg)
+	return s.fetchContent(ctx, acct, msg, "")
 }
 
 // AttachmentBytes returns decoded attachment content, fetching on demand.
@@ -53,7 +62,19 @@ func (s *Service) AttachmentBytes(ctx context.Context, msg sqlcgen.Message, att 
 	if att.Sha256 != "" && s.storage.HasBlob(att.Sha256) {
 		return s.readBlob(att.Sha256)
 	}
-	raw, err := s.Raw(ctx, msg)
+	var raw []byte
+	var err error
+	path := att.PartPath
+	if msg.Uid != nil && msg.RawSha256 == "" {
+		acct, loadErr := s.store.GetAccount(ctx, msg.AccountID)
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		raw, err = s.fetchContent(ctx, acct, msg, att.PartPath)
+		path = "1"
+	} else {
+		raw, err = s.Raw(ctx, msg)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -62,7 +83,7 @@ func (s *Service) AttachmentBytes(ctx context.Context, msg sqlcgen.Message, att 
 		return nil, fmt.Errorf("parse message: %w", err)
 	}
 	for _, candidate := range parsed.Attachments {
-		if candidate.PartPath == att.PartPath {
+		if candidate.PartPath == path {
 			if len(candidate.Data) == 0 {
 				return nil, errors.New("attachment content unavailable")
 			}
@@ -96,12 +117,12 @@ func (s *Service) presentBody(ctx context.Context, msg sqlcgen.Message, raw []by
 	}, nil
 }
 
-func (s *Service) cacheRaw(ctx context.Context, acct sqlcgen.Account, msg sqlcgen.Message, raw []byte) error {
+func (s *Service) cacheRaw(ctx context.Context, acct sqlcgen.Account, msg sqlcgen.Message, raw []byte, sizes map[string]int64) error {
 	sha, err := s.storage.PutBlob(raw)
 	if err != nil {
 		return err
 	}
-	keepAttachments := acct.DownloadScope == "full_with_attachments"
+	keepAttachments := acct.DownloadScope == "full_with_attachments" || msg.LocalFlag || msg.PreservedAt != nil
 	parsed, err := mime.Parse(raw, mime.Options{
 		MaxAttachmentBytes: s.settings.MaxAttachmentBytes(),
 		KeepAttachmentData: keepAttachments,
@@ -115,11 +136,10 @@ func (s *Service) cacheRaw(ctx context.Context, acct sqlcgen.Account, msg sqlcge
 			s.logger.Debug("put text cache", "message", msg.ID, "error", err)
 		}
 	}
+	attachments := make([]sqlcgen.InsertAttachmentParams, 0, len(parsed.Attachments))
 	for _, att := range parsed.Attachments {
-		inlineImage := strings.HasPrefix(att.ContentType, "image/") &&
-			(att.Disposition == "inline" || att.ContentID != "")
-		if !keepAttachments && !inlineImage {
-			continue
+		if size, ok := sizes[att.PartPath]; ok {
+			att.Size = size
 		}
 		attSHA := ""
 		if len(att.Data) > 0 {
@@ -129,37 +149,52 @@ func (s *Service) cacheRaw(ctx context.Context, acct sqlcgen.Account, msg sqlcge
 			}
 		}
 		id := uuid.NewSHA1(uuid.NameSpaceOID, []byte(msg.ID.String()+att.PartPath))
-		if _, err := s.store.InsertAttachment(ctx, sqlcgen.InsertAttachmentParams{
+		attachments = append(attachments, sqlcgen.InsertAttachmentParams{
 			ID: id, MessageID: msg.ID, PartPath: att.PartPath, Filename: att.Filename,
 			ContentType: att.ContentType, Size: att.Size, Sha256: attSHA,
 			Disposition: att.Disposition, ContentID: att.ContentID,
+		})
+	}
+	return s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
+		if sizes != nil {
+			n, err := q.SetPartialBody(ctx, sqlcgen.SetPartialBodyParams{ID: msg.ID, BodySha256: sha})
+			if err != nil || n == 0 {
+				return err
+			}
+		}
+		for _, att := range attachments {
+			if _, err := q.InsertAttachment(ctx, att); err != nil {
+				return err
+			}
+		}
+		attState := "cached"
+		if !keepAttachments {
+			attState = "missing"
+		}
+		if err := q.SetMessageCacheState(ctx, sqlcgen.SetMessageCacheStateParams{
+			ID: msg.ID, BodyState: "cached", AttachmentsState: attState,
+			Snippet: snippet(parsed), HasAttachments: len(parsed.Attachments) > 0,
 		}); err != nil {
 			return err
 		}
-	}
-	attState := "cached"
-	if !keepAttachments {
-		attState = "missing"
-	}
-	if err := s.store.SetMessageCacheState(ctx, sqlcgen.SetMessageCacheStateParams{
-		ID: msg.ID, BodyState: "cached", AttachmentsState: attState,
-		Snippet: snippet(parsed), HasAttachments: len(parsed.Attachments) > 0,
-	}); err != nil {
-		return err
-	}
-	if err := s.store.SetMessageRawInfo(ctx, sqlcgen.SetMessageRawInfoParams{
-		ID: msg.ID, RawSha256: sha, BodyState: "cached",
-	}); err != nil {
-		return err
-	}
-	if msg.DedupeKey == "" || len(msg.DedupeKey) < 2 || msg.DedupeKey[0] != 'p' {
-		newKey := message.DedupeKey(msg.ProviderMsgID, msg.MessageIDHeader, sha, msg.MailboxID.String(), msg.Uid)
-		if newKey != msg.DedupeKey {
-			_ = s.store.SetMessageDedupeKey(ctx, sqlcgen.SetMessageDedupeKeyParams{ID: msg.ID, DedupeKey: newKey})
+		if sizes == nil {
+			if err := q.SetMessageRawInfo(ctx, sqlcgen.SetMessageRawInfoParams{
+				ID: msg.ID, RawSha256: sha, BodyState: "cached",
+			}); err != nil {
+				return err
+			}
+			if msg.DedupeKey == "" || len(msg.DedupeKey) < 2 || msg.DedupeKey[0] != 'p' {
+				newKey := message.DedupeKey(msg.ProviderMsgID, msg.MessageIDHeader, sha, msg.MailboxID.String(), msg.Uid)
+				if newKey != msg.DedupeKey {
+					if err := q.SetMessageDedupeKey(ctx, sqlcgen.SetMessageDedupeKeyParams{ID: msg.ID, DedupeKey: newKey}); err != nil {
+						return err
+					}
+				}
+			}
 		}
-	}
-	s.enqueueSearch(ctx, msg.ID, "index")
-	return nil
+		_, err := q.EnqueueSearchJob(ctx, sqlcgen.EnqueueSearchJobParams{ID: uuid.MustParse(platform.NewID()), MessageID: msg.ID, Op: "index"})
+		return err
+	})
 }
 
 // bodyFetchInterval spaces background raw fetches on a reused connection.
@@ -167,6 +202,7 @@ func (s *Service) cacheRaw(ctx context.Context, acct sqlcgen.Account, msg sqlcge
 const bodyFetchInterval = 200 * time.Millisecond
 
 type fetchKey struct {
+	part    string
 	id      uuid.UUID
 	mailbox uuid.UUID
 	uid     int64
@@ -179,8 +215,8 @@ type fetchResult struct {
 	err  error
 }
 
-func (s *Service) fetchRaw(ctx context.Context, acct sqlcgen.Account, msg sqlcgen.Message) ([]byte, error) {
-	key := fetchKey{id: msg.ID, mailbox: msg.MailboxID, scope: acct.DownloadScope}
+func (s *Service) fetchContent(ctx context.Context, acct sqlcgen.Account, msg sqlcgen.Message, part string) ([]byte, error) {
+	key := fetchKey{part: part, id: msg.ID, mailbox: msg.MailboxID, scope: acct.DownloadScope}
 	if msg.Uid != nil {
 		key.uid = *msg.Uid
 	}
@@ -188,7 +224,7 @@ func (s *Service) fetchRaw(ctx context.Context, acct sqlcgen.Account, msg sqlcge
 		result := &fetchResult{done: make(chan struct{})}
 		value, loaded := s.fetches.LoadOrStore(key, result)
 		if !loaded {
-			result.raw, result.err = s.download(ctx, acct, msg)
+			result.raw, result.err = s.download(ctx, acct, msg, part)
 			s.fetches.Delete(key)
 			close(result.done)
 			return result.raw, result.err
@@ -208,7 +244,7 @@ func (s *Service) fetchRaw(ctx context.Context, acct sqlcgen.Account, msg sqlcge
 	return nil, ctx.Err()
 }
 
-func (s *Service) download(ctx context.Context, acct sqlcgen.Account, msg sqlcgen.Message) ([]byte, error) {
+func (s *Service) download(ctx context.Context, acct sqlcgen.Account, msg sqlcgen.Message, part string) ([]byte, error) {
 	if acct.ReceiveProtocol == "imap" && !netpace.IsInteractive(ctx) && !sleepCtx(ctx, bodyFetchInterval) {
 		return nil, ctx.Err()
 	}
@@ -217,16 +253,23 @@ func (s *Service) download(ctx context.Context, acct sqlcgen.Account, msg sqlcge
 		return nil, ctx.Err()
 	}
 	defer s.fetchLim.release()
-	raw, err := s.downloadRaw(ctx, acct, msg)
+	var sizes map[string]int64
+	raw, err := s.downloadRaw(ctx, acct, msg, part, &sizes)
+	if part != "" && part != "body" {
+		return raw, err
+	}
+	if part == "" && acct.DownloadScope == "full_no_attachments" && !msg.LocalFlag && msg.PreservedAt == nil {
+		return raw, err
+	}
 	if err == nil && (acct.DownloadScope != "headers" || msg.LocalFlag || msg.PreservedAt != nil) {
-		if cacheErr := s.cacheRaw(ctx, acct, msg, raw); cacheErr != nil {
+		if cacheErr := s.cacheRaw(ctx, acct, msg, raw, sizes); cacheErr != nil {
 			s.logger.Warn("cache message body", "message", msg.ID, "error", cacheErr)
 		}
 	}
 	return raw, err
 }
 
-func (s *Service) downloadRaw(ctx context.Context, acct sqlcgen.Account, msg sqlcgen.Message) ([]byte, error) {
+func (s *Service) downloadRaw(ctx context.Context, acct sqlcgen.Account, msg sqlcgen.Message, part string, sizes *map[string]int64) ([]byte, error) {
 	creds, err := s.accounts.Credentials(ctx, acct)
 	if err != nil {
 		return nil, err
@@ -250,11 +293,18 @@ func (s *Service) downloadRaw(ctx context.Context, acct sqlcgen.Account, msg sql
 			if mb.Uidvalidity != nil && uint32(*mb.Uidvalidity) != selected.UIDValidity {
 				return errors.New("mailbox UIDVALIDITY changed")
 			}
-			data, err := client.FetchRaw(ctx, uint32(*msg.Uid))
+			switch part {
+			case "body":
+				raw, *sizes, err = client.FetchBodyParts(ctx, uint32(*msg.Uid))
+			case "":
+				raw, err = client.FetchRaw(ctx, uint32(*msg.Uid))
+			default:
+				raw, err = client.FetchAttachment(ctx, uint32(*msg.Uid), part)
+			}
 			if err != nil {
 				return fmt.Errorf("fetch raw: %w", err)
 			}
-			raw = data
+
 			return nil
 		})
 		if err != nil {

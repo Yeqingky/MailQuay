@@ -1,7 +1,8 @@
 -- name: InsertAttachment :one
 INSERT INTO attachments (id, message_id, part_path, filename, content_type, size, sha256, disposition, content_id)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-ON CONFLICT (id) DO UPDATE SET filename = EXCLUDED.filename, sha256 = EXCLUDED.sha256
+ON CONFLICT (id) DO UPDATE SET filename = EXCLUDED.filename, sha256 = EXCLUDED.sha256,
+    size = EXCLUDED.size, content_type = EXCLUDED.content_type, disposition = EXCLUDED.disposition, content_id = EXCLUDED.content_id
 RETURNING *;
 
 -- name: ListAttachments :many
@@ -26,6 +27,7 @@ AND (
 -- name: ListReferencedBlobs :many
 SELECT DISTINCT sha FROM (
     SELECT raw_sha256 AS sha FROM messages WHERE raw_sha256 <> ''
+    UNION SELECT body_sha256 FROM messages WHERE body_sha256 <> ''
     UNION SELECT raw_sha256 FROM local_archives WHERE raw_sha256 <> ''
     UNION SELECT text_sha256 FROM local_archives WHERE text_sha256 <> ''
     UNION SELECT sha256 FROM attachments WHERE sha256 <> ''

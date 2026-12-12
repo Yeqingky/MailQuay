@@ -168,6 +168,7 @@ type Message struct {
 	AttachmentsState string          `json:"attachments_state"`
 	CreatedAt        time.Time       `json:"created_at"`
 	UpdatedAt        time.Time       `json:"updated_at"`
+	BodySha256       string          `json:"body_sha256"`
 }
 
 type OauthState struct {
