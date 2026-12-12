@@ -267,6 +267,7 @@ POP3 没有文件夹, 服务端标志和 IDLE. 兼容层不模拟不存在的语
 - 每个 POP3 账号只有一个虚拟收件箱 (`role=inbox`). Sent, Drafts, Trash, Archive 是本地文件夹 (`local_only=true`).
 - 同步使用 `STAT`, `UIDL`, `LIST`; 新 UIDL 优先用 `TOP n 0` 取头部, 服务端不支持 TOP 时用 `RETR` 取全文.
 - 轮询间隔由设置页的 POP3 轮询间隔控制, 默认 5 分钟; 没有 IDLE.
+- `full_no_attachments` 通过 RETR 读取整封邮件后，在本地保存正文、CID 图片和普通附件元数据。按需下载时重新按 UIDL 定位原文。
 - 已读, 标记, 归档只写本地, 不回传服务器.
 - 默认在服务器保留副本 (`pop3_leave_on_server=true`), 避免多个客户端或服务端其他设备丢信.
 - 删除默认只影响本地. 开启 `pop3_delete_on_server` 后, 移入已删除文件夹或永久删除时执行 `DELE`, 并且必须在同一会话 `QUIT` 成功才提交。失败的 `DELE` 单独重试，`QUIT` 断线时重新读取 UIDL，只重试仍在服务器上的邮件。关闭服务端删除后跳过待执行的删除操作。

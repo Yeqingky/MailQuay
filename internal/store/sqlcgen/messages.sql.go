@@ -2173,11 +2173,11 @@ const upsertPOP3Message = `-- name: UpsertPOP3Message :one
 INSERT INTO messages (
     id, account_id, mailbox_id, pop3_uidl, message_id_header, dedupe_key,
     in_reply_to, references_list, subject, from_addr, to_addrs, cc_addrs, bcc_addrs,
-    sent_at, received_at, size, flags, snippet, has_attachments, raw_sha256, body_state, attachments_state
+    sent_at, received_at, size, flags, snippet, has_attachments, raw_sha256, body_state, attachments_state, body_sha256
 ) VALUES (
     $1, $2, $3, $4, $5, $6,
     $7, $8, $9, $10, $11, $12, $13,
-    $14, $15, $16, $17, $18, $19, $20, $21, $22
+    $14, $15, $16, $17, $18, $19, $20, $21, $22, $23
 )
 ON CONFLICT (mailbox_id, pop3_uidl) WHERE pop3_uidl IS NOT NULL DO UPDATE SET
     message_id_header = EXCLUDED.message_id_header,
@@ -2217,6 +2217,7 @@ type UpsertPOP3MessageParams struct {
 	RawSha256        string          `json:"raw_sha256"`
 	BodyState        string          `json:"body_state"`
 	AttachmentsState string          `json:"attachments_state"`
+	BodySha256       string          `json:"body_sha256"`
 }
 
 func (q *Queries) UpsertPOP3Message(ctx context.Context, arg UpsertPOP3MessageParams) (Message, error) {
@@ -2243,6 +2244,7 @@ func (q *Queries) UpsertPOP3Message(ctx context.Context, arg UpsertPOP3MessagePa
 		arg.RawSha256,
 		arg.BodyState,
 		arg.AttachmentsState,
+		arg.BodySha256,
 	)
 	var i Message
 	err := row.Scan(

@@ -36,3 +36,8 @@ SELECT DISTINCT sha FROM (
 
 -- name: SetDecodedAttachmentSize :exec
 UPDATE attachments SET size=$2 WHERE id=$1 AND sha256='' AND size<>$2;
+
+-- name: InsertMissingAttachment :exec
+INSERT INTO attachments (id, message_id, part_path, filename, content_type, size, sha256, disposition, content_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+ON CONFLICT (id) DO NOTHING;

@@ -2,6 +2,7 @@ package sync
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -149,26 +150,55 @@ func (s *Service) importPOP3Message(ctx context.Context, client *pop3client.Clie
 	if err != nil {
 		return fmt.Errorf("fetch pop3 message: %w", err)
 	}
-	parsed, err := mime.Parse(raw, mime.Options{MaxAttachmentBytes: s.settings.MaxAttachmentBytes(), KeepAttachmentData: false})
+	parsed, err := mime.Parse(raw, mime.Options{
+		MaxAttachmentBytes: s.settings.MaxAttachmentBytes(),
+		KeepAttachmentData: acct.DownloadScope == "full_with_attachments",
+		KeepInlineImages:   acct.DownloadScope != "headers",
+	})
 	if err != nil {
 		parsed = &mime.Parsed{Subject: "(unparsed message)"}
 	}
-	rawSHA := ""
-	bodyState := "missing"
+	if acct.DownloadScope == "headers" {
+		parsed.Text, parsed.HTML = "", ""
+		parsed.Attachments = nil
+	}
+	rawSHA, bodySHA := "", ""
+	bodyState, attachmentState := "missing", "missing"
+	dedupe := "u:" + mb.ID.String() + ":uidl:" + info.UIDL
+	id := uuid.MustParse(platform.NewID())
+	var attachments []sqlcgen.InsertAttachmentParams
 	if acct.DownloadScope != "headers" {
-		sha, err := s.storage.PutBlob(raw)
+		dedupe = message.DedupeKey("", parsed.MessageID, fmt.Sprintf("%x", sha256.Sum256(raw)), mb.ID.String(), nil)
+		cache := raw
+		partial := false
+		if acct.DownloadScope == "full_no_attachments" {
+			if omit := omittedParts(parsed); len(omit) > 0 {
+				partial = true
+				cache, err = mime.WithoutAttachments(raw, omit)
+				if err != nil {
+					return err
+				}
+			}
+		} else {
+			attachmentState = "cached"
+		}
+		sha, err := s.storage.PutBlob(cache)
 		if err != nil {
 			return err
 		}
-		rawSHA = sha
+		if partial {
+			bodySHA = sha
+		} else {
+			rawSHA = sha
+		}
 		bodyState = "cached"
 		if parsed.Text != "" {
 			_ = s.storage.PutText(sha, []byte(parsed.Text))
 		}
-	}
-	dedupe := message.DedupeKey("", parsed.MessageID, rawSHA, mb.ID.String(), nil)
-	if rawSHA == "" {
-		dedupe = "u:" + mb.ID.String() + ":uidl:" + info.UIDL
+		attachments, err = s.prepareAttachments(id, parsed, nil)
+		if err != nil {
+			return err
+		}
 	}
 	fromJSON, _ := json.Marshal(addressMapMime(parsed.From))
 	toJSON, _ := json.Marshal(addressListMime(parsed.To))
@@ -191,18 +221,26 @@ func (s *Service) importPOP3Message(ctx context.Context, client *pop3client.Clie
 			return err
 		}
 		row, err := q.UpsertPOP3Message(ctx, sqlcgen.UpsertPOP3MessageParams{
-			ID: uuid.MustParse(platform.NewID()), AccountID: acct.ID, MailboxID: mb.ID, Pop3Uidl: &uidl,
+			ID: id, AccountID: acct.ID, MailboxID: mb.ID, Pop3Uidl: &uidl,
 			MessageIDHeader: parsed.MessageID, DedupeKey: dedupe, InReplyTo: message.NormalizeMessageID(parsed.InReplyTo),
 			ReferencesList: message.NormalizeReferences(parsed.References), Subject: parsed.Subject, FromAddr: fromJSON,
 			ToAddrs: toJSON, CcAddrs: ccJSON, BccAddrs: bccJSON, SentAt: sentAt,
 			ReceivedAt: received, Size: int64(len(raw)), Flags: []string{}, Snippet: snippet(parsed),
 			HasAttachments: len(parsed.Attachments) > 0, RawSha256: rawSHA,
-			BodyState: bodyState, AttachmentsState: "missing",
+			BodyState: bodyState, AttachmentsState: attachmentState, BodySha256: bodySHA,
 		})
 		if err != nil {
 			return err
 		}
+		if row.ID != id {
+			return nil
+		}
 		inserted = row
+		for _, att := range attachments {
+			if _, err := q.InsertAttachment(ctx, att); err != nil {
+				return err
+			}
+		}
 		if threadID != nil {
 			if err := q.UpdateMessageThread(ctx, sqlcgen.UpdateMessageThreadParams{ID: row.ID, ThreadID: threadID}); err != nil {
 				return err
@@ -223,49 +261,15 @@ func (s *Service) importPOP3Message(ctx context.Context, client *pop3client.Clie
 	if err != nil {
 		return err
 	}
+	if inserted.ID == uuid.Nil {
+		return nil
+	}
 	if bulk == nil {
 		s.hub.Publish("message.new", messageEventPayload(inserted, acct, mb))
 	} else if bulk.due() {
 		s.hub.Publish("mailbox.updated", mailboxProgressEvent(mb, acct))
 	}
-	if acct.DownloadScope == "headers" {
-		return nil
-	}
-	if acct.DownloadScope == "full_with_attachments" {
-		if err := s.persistAttachments(ctx, inserted, parsed); err != nil {
-			s.logger.Debug("persist pop3 attachments", "message", inserted.ID, "error", err)
-		}
-	}
 	return nil
-}
-
-func (s *Service) persistAttachments(ctx context.Context, msg sqlcgen.Message, parsed *mime.Parsed) error {
-	for _, att := range parsed.Attachments {
-		sha := ""
-		if len(att.Data) > 0 {
-			var err error
-			sha, err = s.storage.PutBlob(att.Data)
-			if err != nil {
-				return err
-			}
-		}
-		id := uuid.NewSHA1(uuid.NameSpaceOID, []byte(msg.ID.String()+att.PartPath))
-		if _, err := s.store.InsertAttachment(ctx, sqlcgen.InsertAttachmentParams{
-			ID: id, MessageID: msg.ID, PartPath: att.PartPath, Filename: att.Filename,
-			ContentType: att.ContentType, Size: att.Size, Sha256: sha,
-			Disposition: att.Disposition, ContentID: att.ContentID,
-		}); err != nil {
-			return err
-		}
-	}
-	state := "cached"
-	if len(parsed.Attachments) == 0 {
-		state = "cached"
-	}
-	return s.store.SetMessageCacheState(ctx, sqlcgen.SetMessageCacheStateParams{
-		ID: msg.ID, BodyState: msg.BodyState, AttachmentsState: state,
-		Snippet: snippet(parsed), HasAttachments: len(parsed.Attachments) > 0,
-	})
 }
 
 func snippet(parsed *mime.Parsed) string {

@@ -116,6 +116,39 @@ func (q *Queries) InsertAttachment(ctx context.Context, arg InsertAttachmentPara
 	return i, err
 }
 
+const insertMissingAttachment = `-- name: InsertMissingAttachment :exec
+INSERT INTO attachments (id, message_id, part_path, filename, content_type, size, sha256, disposition, content_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+ON CONFLICT (id) DO NOTHING
+`
+
+type InsertMissingAttachmentParams struct {
+	ID          uuid.UUID `json:"id"`
+	MessageID   uuid.UUID `json:"message_id"`
+	PartPath    string    `json:"part_path"`
+	Filename    string    `json:"filename"`
+	ContentType string    `json:"content_type"`
+	Size        int64     `json:"size"`
+	Sha256      string    `json:"sha256"`
+	Disposition string    `json:"disposition"`
+	ContentID   string    `json:"content_id"`
+}
+
+func (q *Queries) InsertMissingAttachment(ctx context.Context, arg InsertMissingAttachmentParams) error {
+	_, err := q.db.Exec(ctx, insertMissingAttachment,
+		arg.ID,
+		arg.MessageID,
+		arg.PartPath,
+		arg.Filename,
+		arg.ContentType,
+		arg.Size,
+		arg.Sha256,
+		arg.Disposition,
+		arg.ContentID,
+	)
+	return err
+}
+
 const listAttachments = `-- name: ListAttachments :many
 SELECT id, message_id, part_path, filename, content_type, size, sha256, disposition, content_id, created_at FROM attachments WHERE message_id = $1 ORDER BY created_at, id
 `

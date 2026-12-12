@@ -26,9 +26,7 @@ func (s *Service) Body(ctx context.Context, msg sqlcgen.Message, force bool) (me
 	part := ""
 	sha := msg.RawSha256
 	if acct.DownloadScope == "full_no_attachments" && !msg.LocalFlag && msg.PreservedAt == nil {
-		if acct.ReceiveProtocol == "imap" {
-			part = "body"
-		}
+		part = "body"
 		if sha == "" {
 			sha = msg.BodySha256
 		}
@@ -118,6 +116,28 @@ func (s *Service) presentBody(ctx context.Context, msg sqlcgen.Message, raw []by
 	if err != nil {
 		return message.Body{}, err
 	}
+	// Header-only reads and older POP3 rows can have MIME data but no descriptors.
+	if len(attachments) == 0 && len(parsed.Attachments) > 0 {
+		params, err := s.prepareAttachments(msg.ID, parsed, nil)
+		if err != nil {
+			return message.Body{}, err
+		}
+		err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
+			for _, att := range params {
+				if err := q.InsertMissingAttachment(ctx, sqlcgen.InsertMissingAttachmentParams(att)); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return message.Body{}, err
+		}
+		attachments, err = s.store.ListAttachments(ctx, msg.ID)
+		if err != nil {
+			return message.Body{}, err
+		}
+	}
 	return message.Body{
 		HTML: parsed.HTML, Text: parsed.Text, RemoteImagesBlocked: mime.HasRemoteImage(parsed.HTML),
 		FetchedFromServer: fetched, Attachments: attachments,
@@ -143,24 +163,9 @@ func (s *Service) cacheRaw(ctx context.Context, acct sqlcgen.Account, msg sqlcge
 			s.logger.Debug("put text cache", "message", msg.ID, "error", err)
 		}
 	}
-	attachments := make([]sqlcgen.InsertAttachmentParams, 0, len(parsed.Attachments))
-	for _, att := range parsed.Attachments {
-		if size, ok := sizes[att.PartPath]; ok {
-			att.Size = size
-		}
-		attSHA := ""
-		if len(att.Data) > 0 {
-			attSHA, err = s.storage.PutBlob(att.Data)
-			if err != nil {
-				return err
-			}
-		}
-		id := uuid.NewSHA1(uuid.NameSpaceOID, []byte(msg.ID.String()+att.PartPath))
-		attachments = append(attachments, sqlcgen.InsertAttachmentParams{
-			ID: id, MessageID: msg.ID, PartPath: att.PartPath, Filename: att.Filename,
-			ContentType: att.ContentType, Size: att.Size, Sha256: attSHA,
-			Disposition: att.Disposition, ContentID: att.ContentID,
-		})
+	attachments, err := s.prepareAttachments(msg.ID, parsed, sizes)
+	if err != nil {
+		return err
 	}
 	return s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
 		if sizes != nil {
@@ -269,6 +274,16 @@ func (s *Service) download(ctx context.Context, acct sqlcgen.Account, msg sqlcge
 	if part == "" && acct.DownloadScope == "full_no_attachments" && !msg.LocalFlag && msg.PreservedAt == nil {
 		return raw, err
 	}
+	if err == nil && part == "body" && acct.ReceiveProtocol == "pop3" {
+		parsed, parseErr := mime.Parse(raw, mime.Options{})
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		if omitted := omittedParts(parsed); len(omitted) > 0 {
+			sizes = omitted
+			raw, err = mime.WithoutAttachments(raw, sizes)
+		}
+	}
 	if err == nil && (acct.DownloadScope != "headers" || msg.LocalFlag || msg.PreservedAt != nil) {
 		if cacheErr := s.cacheRaw(ctx, acct, msg, raw, sizes); cacheErr != nil {
 			if msg.LocalFlag {
@@ -366,13 +381,7 @@ func (s *Service) trimCachedBody(ctx context.Context, acct sqlcgen.Account, id u
 	if err != nil {
 		return err
 	}
-	omit := make(map[string]int64)
-	for _, att := range parsed.Attachments {
-		if strings.HasPrefix(att.ContentType, "image/") && (att.ContentID != "" || att.Disposition == "inline") {
-			continue
-		}
-		omit[att.PartPath] = att.Size
-	}
+	omit := omittedParts(parsed)
 	if len(omit) == 0 {
 		return nil
 	}
@@ -381,4 +390,39 @@ func (s *Service) trimCachedBody(ctx context.Context, acct sqlcgen.Account, id u
 		return err
 	}
 	return s.cacheRaw(ctx, acct, msg, display, omit)
+}
+
+func (s *Service) prepareAttachments(messageID uuid.UUID, parsed *mime.Parsed, sizes map[string]int64) ([]sqlcgen.InsertAttachmentParams, error) {
+	attachments := make([]sqlcgen.InsertAttachmentParams, 0, len(parsed.Attachments))
+	for _, att := range parsed.Attachments {
+		if size, ok := sizes[att.PartPath]; ok {
+			att.Size = size
+		}
+		attSHA := ""
+		if len(att.Data) > 0 {
+			var err error
+			attSHA, err = s.storage.PutBlob(att.Data)
+			if err != nil {
+				return nil, err
+			}
+		}
+		id := uuid.NewSHA1(uuid.NameSpaceOID, []byte(messageID.String()+att.PartPath))
+		attachments = append(attachments, sqlcgen.InsertAttachmentParams{
+			ID: id, MessageID: messageID, PartPath: att.PartPath, Filename: att.Filename,
+			ContentType: att.ContentType, Size: att.Size, Sha256: attSHA,
+			Disposition: att.Disposition, ContentID: att.ContentID,
+		})
+	}
+	return attachments, nil
+}
+
+func omittedParts(parsed *mime.Parsed) map[string]int64 {
+	omit := make(map[string]int64)
+	for _, att := range parsed.Attachments {
+		if strings.HasPrefix(att.ContentType, "image/") && (att.ContentID != "" || att.Disposition == "inline") {
+			continue
+		}
+		omit[att.PartPath] = att.Size
+	}
+	return omit
 }
