@@ -516,18 +516,14 @@ func (s *Service) runAccountQueue(ctx context.Context, accountID uuid.UUID) {
 		s.mu.Unlock()
 
 		if !blocked {
-			s.syncLim.setLimit(s.settings.CurrentSnapshot().Effective.SyncConcurrency)
-			if s.syncLim.acquire(ctx) {
-				err := s.runSyncRequest(ctx, req)
-				s.syncLim.release()
-				if err != nil {
-					s.logger.Warn("sync account", "account", accountID, "error", err)
-					s.recordSyncFailure(accountID)
-					s.updateRetryState(ctx, accountID, req, err)
-				} else {
-					s.recordSyncSuccess(accountID)
-					s.updateNextSync(ctx, req)
-				}
+			err := s.runSyncRequest(ctx, req)
+			if err != nil {
+				s.logger.Warn("sync account", "account", accountID, "error", err)
+				s.recordSyncFailure(accountID)
+				s.updateRetryState(ctx, accountID, req, err)
+			} else {
+				s.recordSyncSuccess(accountID)
+				s.updateNextSync(ctx, req)
 			}
 		}
 
@@ -635,6 +631,12 @@ func (s *Service) runSyncRequest(ctx context.Context, req syncRequest) error {
 		return err
 	}
 	defer release()
+	// Host throttling must not consume a global worker while waiting.
+	s.syncLim.setLimit(s.settings.CurrentSnapshot().Effective.SyncConcurrency)
+	if !s.syncLim.acquire(ctx) {
+		return ctx.Err()
+	}
+	defer s.syncLim.release()
 
 	creds, err := s.accounts.Credentials(ctx, acct)
 	if err != nil {
