@@ -316,7 +316,7 @@ func (q *Queries) UpdateTaskProgress(ctx context.Context, arg UpdateTaskProgress
 const upsertTask = `-- name: UpsertTask :one
 INSERT INTO tasks (id, type, account_id, status, done, total, unit, message, started_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-ON CONFLICT (type, account_id) WHERE status IN ('pending', 'running') DO UPDATE SET
+ON CONFLICT (type, account_id) WHERE status IN ('pending', 'running') AND type <> 'outbox_send' DO UPDATE SET
     status = EXCLUDED.status,
     done = EXCLUDED.done,
     total = CASE WHEN EXCLUDED.total > 0 THEN EXCLUDED.total ELSE tasks.total END,

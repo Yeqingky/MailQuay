@@ -196,7 +196,11 @@ func (q *Queries) CreateOutbox(ctx context.Context, arg CreateOutboxParams) (Out
 }
 
 const deleteOutboxByDraft = `-- name: DeleteOutboxByDraft :exec
-DELETE FROM outbox WHERE draft_id = $1 AND status IN ('scheduled', 'pending', 'failed', 'cancelled')
+WITH removed AS (
+    DELETE FROM outbox WHERE draft_id = $1 AND status IN ('scheduled','pending','failed','cancelled') RETURNING id
+)
+UPDATE tasks SET status='cancelled',completed_at=now(),updated_at=now()
+WHERE type='outbox_send' AND id IN (SELECT id FROM removed)
 `
 
 func (q *Queries) DeleteOutboxByDraft(ctx context.Context, draftID uuid.UUID) error {

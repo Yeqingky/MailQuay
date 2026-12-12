@@ -76,7 +76,11 @@ WHERE id = $1 AND submission <> 'accepted' AND status IN ('scheduled', 'pending'
 RETURNING *;
 
 -- name: DeleteOutboxByDraft :exec
-DELETE FROM outbox WHERE draft_id = $1 AND status IN ('scheduled', 'pending', 'failed', 'cancelled');
+WITH removed AS (
+    DELETE FROM outbox WHERE draft_id = $1 AND status IN ('scheduled','pending','failed','cancelled') RETURNING id
+)
+UPDATE tasks SET status='cancelled',completed_at=now(),updated_at=now()
+WHERE type='outbox_send' AND id IN (SELECT id FROM removed);
 
 -- name: LockOutboxClaims :exec
 SELECT pg_advisory_xact_lock(hashtext('mailquay.outbox.claim'));

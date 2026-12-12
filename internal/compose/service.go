@@ -290,6 +290,9 @@ func (s *Service) Delete(ctx context.Context, id uuid.UUID) error {
 		if err := lockEditableDraft(ctx, q, id); err != nil {
 			return err
 		}
+		if err := q.DeleteOutboxByDraft(ctx, id); err != nil {
+			return err
+		}
 		return q.DeleteDraft(ctx, id)
 	})
 }
@@ -428,11 +431,15 @@ func (s *Service) Cancel(ctx context.Context, id uuid.UUID) error {
 		if n != 1 {
 			return ErrRevisionConflict
 		}
+		if err := q.CancelTask(ctx, id); err != nil {
+			return err
+		}
 		return q.SetDraftStatus(ctx, sqlcgen.SetDraftStatusParams{ID: outbox.DraftID, Status: "editing"})
 	})
 	if err != nil {
 		return err
 	}
+	s.hub.Publish("task.removed", map[string]any{"taskId": id.String()})
 	outbox.Status = "cancelled"
 	s.publishOutbox(outbox)
 	return nil

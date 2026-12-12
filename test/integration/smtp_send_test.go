@@ -195,6 +195,30 @@ func TestOutboxSendsSMTPAndMarksDraft(t *testing.T) {
 	if sentDraft.Status != "sent" {
 		t.Fatalf("draft status = %q", sentDraft.Status)
 	}
+	t.Run("independent delayed retries disappear when cancelled", func(t *testing.T) {
+		for range 2 {
+			d, err := composer.Create(ctx, compose.DraftInput{AccountID: acct.ID, To: []string{"bob@example.invalid"}, Subject: "retry"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			queued, err := composer.Send(ctx, compose.SendInput{DraftID: d.ID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.RecordDeliveryTask(ctx, sqlcgen.RecordDeliveryTaskParams{ID: queued.ID, AccountID: &acct.ID, Status: "running", Message: "sending mail"}); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if err := composer.Cancel(ctx, queued.ID); err != nil {
+					t.Error(err)
+				}
+				task, err := st.GetTask(ctx, queued.ID)
+				if err != nil || task.Status != "cancelled" {
+					t.Errorf("task after cancellation=%s err=%v", task.Status, err)
+				}
+			}()
+		}
+	})
 	t.Run("cancel cannot reopen a delivered draft", func(t *testing.T) {
 		if err := composer.Cancel(ctx, out.ID); err == nil {
 			t.Error("cancel accepted a delivered message")

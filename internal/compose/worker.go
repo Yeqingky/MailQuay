@@ -256,14 +256,24 @@ func (s *Service) handleSendError(ctx context.Context, outbox sqlcgen.Outbox, ac
 	}
 	delay := platform.Backoff(int(outbox.Attempts)+1, 30*time.Second, 15*time.Minute)
 	next := time.Now().UTC().Add(delay)
-	if n, err := s.store.ScheduleOutboxRetry(ctx, sqlcgen.ScheduleOutboxRetryParams{ID: outbox.ID, Attempts: outbox.Attempts, NextAttemptAt: next, LastError: cause.Error()}); err != nil || n != 1 {
+	err := s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
+		n, err := q.ScheduleOutboxRetry(ctx, sqlcgen.ScheduleOutboxRetryParams{ID: outbox.ID, Attempts: outbox.Attempts, NextAttemptAt: next, LastError: cause.Error()})
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return errors.New("stale outbox claim")
+		}
+		return q.RecordDeliveryTask(ctx, deliveryTask(outbox, "running", cause.Error()))
+	})
+	if err != nil {
 		s.logger.Warn("schedule outbox retry", "outbox", outbox.ID, "error", err)
 		return
 	}
 	outbox.Status = "pending"
 	outbox.LastError = cause.Error()
 	s.publishOutbox(outbox)
-	s.reportTask(ctx, outbox, "running", cause.Error())
+	s.publishDeliveryTask(deliveryTask(outbox, "running", cause.Error()))
 }
 
 func (s *Service) failPermanent(ctx context.Context, outbox sqlcgen.Outbox, cause error) {
@@ -273,6 +283,12 @@ func (s *Service) failPermanent(ctx context.Context, outbox sqlcgen.Outbox, caus
 func (s *Service) finish(parent context.Context, row sqlcgen.Outbox, status, detail string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 10*time.Second)
 	defer cancel()
+	taskStatus := "failed"
+	if status == "sent" {
+		taskStatus = "completed"
+	}
+	row.Status = status
+	task := deliveryTask(row, taskStatus, detail)
 	err := s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
 		if _, err := q.LockDraft(ctx, row.DraftID); err != nil {
 			return err
@@ -284,39 +300,39 @@ func (s *Service) finish(parent context.Context, row sqlcgen.Outbox, status, det
 		if n != 1 {
 			return errors.New("stale outbox claim")
 		}
-		return q.SetDraftStatus(ctx, sqlcgen.SetDraftStatusParams{ID: row.DraftID, Status: status, LastError: detail})
+		if err := q.SetDraftStatus(ctx, sqlcgen.SetDraftStatusParams{ID: row.DraftID, Status: status, LastError: detail}); err != nil {
+			return err
+		}
+		return q.RecordDeliveryTask(ctx, task)
 	})
 	if err != nil {
 		s.logger.Error("finish outbox", "outbox", row.ID, "error", err)
 		return
 	}
-	row.Status = status
 	row.LastError = detail
 	s.publishOutbox(row)
-	taskStatus := "failed"
-	if status == "sent" {
-		taskStatus = "completed"
-	}
-	s.reportTask(ctx, row, taskStatus, detail)
+	s.publishDeliveryTask(task)
 }
 
-func (s *Service) reportTask(ctx context.Context, outbox sqlcgen.Outbox, status, errText string) {
+func deliveryTask(row sqlcgen.Outbox, status, detail string) sqlcgen.RecordDeliveryTaskParams {
 	message := "sending mail"
-	if outbox.Status == "copy_failed" {
+	if row.Status == "copy_failed" {
 		message = "saving sent copy"
 	}
-	if err := s.store.RecordDeliveryTask(ctx, sqlcgen.RecordDeliveryTaskParams{ID: outbox.ID, AccountID: &outbox.AccountID, Status: status, Message: message, Error: errText}); err != nil {
-		s.logger.Warn("record delivery task", "outbox", outbox.ID, "error", err)
-		return
-	}
+	return sqlcgen.RecordDeliveryTaskParams{ID: row.ID, AccountID: &row.AccountID, Status: status, Message: message, Error: detail}
+}
+
+func (s *Service) publishDeliveryTask(task sqlcgen.RecordDeliveryTaskParams) {
 	done := 0
-	if status == "completed" {
+	if task.Status == "completed" {
 		done = 1
 	}
-	payload := map[string]any{"taskId": outbox.ID.String(), "type": "outbox_send", "accountId": outbox.AccountID.String(), "status": status, "done": done, "total": 1, "unit": "messages", "error": errText, "message": message}
-	s.hub.Publish("task.updated", payload)
-	if status == "completed" {
-		s.hub.Publish("task.removed", map[string]any{"taskId": outbox.ID.String()})
+	s.hub.Publish("task.updated", map[string]any{
+		"taskId": task.ID.String(), "type": "outbox_send", "accountId": task.AccountID.String(),
+		"status": task.Status, "done": done, "total": 1, "unit": "messages", "error": task.Error, "message": task.Message,
+	})
+	if task.Status == "completed" {
+		s.hub.Publish("task.removed", map[string]any{"taskId": task.ID.String()})
 	}
 }
 
