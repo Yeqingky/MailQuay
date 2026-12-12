@@ -260,6 +260,7 @@ const en = {
     loadRemoteImages: 'Load images from this sender',
     loadRemoteImagesHint: 'Images will load for this sender from now on.',
     imagesAllowed: 'Remote images from this sender are now allowed.',
+    deletePreserved: 'This deletes the preserved local copy permanently. Cancel to keep the message marked.',
     preserved: 'This message is a preserved local copy of a deleted account.',
     archivedReadOnly: 'Local archive messages are read-only.',
     attachmentsTitle: 'Attachments',

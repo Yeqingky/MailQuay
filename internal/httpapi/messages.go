@@ -197,6 +197,10 @@ func (s *Server) UpdateMessage(w http.ResponseWriter, r *http.Request, id oapi.M
 		unread = body.Unread
 	}
 	msg, err := s.messages.Update(r.Context(), messageID, unread, body.Marked)
+	if errors.Is(err, message.ErrPreserved) {
+		s.error(w, r, http.StatusConflict, "preserved_message", err.Error())
+		return
+	}
 	if err != nil {
 		if mapAccountError(err, w, r, s) {
 			return

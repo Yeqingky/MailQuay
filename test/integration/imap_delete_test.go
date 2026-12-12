@@ -285,6 +285,19 @@ func TestIMAPDeleteMovesToTrash(t *testing.T) {
 			if _, err := st.GetMessage(ctx, row.ID); err != nil {
 				t.Fatalf("message removed without a trash folder: %v", err)
 			}
+			if _, err := st.Pool().Exec(ctx, "UPDATE messages SET local_flag=true,preserved_at=now() WHERE id=$1", row.ID); err != nil {
+				t.Fatal(err)
+			}
+			unmark := false
+			if _, err := messages.Update(ctx, row.ID, nil, &unmark); err == nil {
+				t.Fatal("preserved message became unmarked without confirmation")
+			}
+			if err := messages.Delete(ctx, row.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := messages.Get(ctx, row.ID); !errors.Is(err, message.ErrNotFound) {
+				t.Fatalf("preserved message still present: %v", err)
+			}
 			return
 		}
 	}

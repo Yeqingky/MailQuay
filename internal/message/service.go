@@ -34,6 +34,7 @@ var (
 	ErrInvalidQuery = errors.New("invalid query")
 	// ErrInvalidTarget marks move targets that belong to another account.
 	ErrInvalidTarget = errors.New("invalid target mailbox")
+	ErrPreserved     = errors.New("confirm deletion of the preserved local copy")
 )
 
 // Body is the presentation form of a message body.
@@ -228,6 +229,9 @@ func (s *Service) Update(ctx context.Context, id uuid.UUID, unread, marked *bool
 	if err != nil {
 		return sqlcgen.Message{}, err
 	}
+	if marked != nil && !*marked && msg.PreservedAt != nil {
+		return sqlcgen.Message{}, ErrPreserved
+	}
 	acct, err := s.store.GetAccount(ctx, msg.AccountID)
 	if err != nil {
 		return sqlcgen.Message{}, fmt.Errorf("load account: %w", err)
@@ -244,7 +248,7 @@ func (s *Service) Update(ctx context.Context, id uuid.UUID, unread, marked *bool
 			return sqlcgen.Message{}, fmt.Errorf("update flags: %w", err)
 		}
 		s.refreshDedupeMailboxCounts(ctx, msg)
-		if acct.ReceiveProtocol == "imap" && mb.Role != "sent" && !mb.LocalOnly {
+		if acct.DeletedAt == nil && msg.PreservedAt == nil && acct.ReceiveProtocol == "imap" && mb.Role != "sent" && !mb.LocalOnly {
 			payload, _ := json.Marshal(map[string]any{"add": !*unread, "flags": []string{"\\Seen"}})
 			_, err := s.store.EnqueuePendingOp(ctx, sqlcgen.EnqueuePendingOpParams{
 				ID: uuid.MustParse(platform.NewID()), AccountID: msg.AccountID, MailboxID: &msg.MailboxID,
@@ -270,7 +274,12 @@ func (s *Service) Update(ctx context.Context, id uuid.UUID, unread, marked *bool
 				defer cancel()
 				if _, err := s.content.Body(ctx, msg, false); err != nil {
 					s.logger.Warn("cache marked message body", "message", msgID, "error", err)
-					s.reportMarkFailure(ctx, msg.AccountID, msgID, err)
+					retryCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+					defer stop()
+					s.reportMarkFailure(retryCtx, msg.AccountID, msgID, err)
+					if retryErr := s.store.EnqueueBodies(retryCtx, []uuid.UUID{msgID}); retryErr != nil {
+						s.logger.Warn("queue mark retry", "error", retryErr)
+					}
 				}
 			}()
 		}
@@ -367,6 +376,9 @@ func (s *Service) Delete(ctx context.Context, id uuid.UUID) error {
 	if err != nil {
 		return err
 	}
+	if msg.PreservedAt != nil {
+		return s.DeleteLocal(ctx, msg)
+	}
 	acct, err := s.store.GetAccount(ctx, msg.AccountID)
 	if err != nil {
 		return fmt.Errorf("load account: %w", err)
@@ -436,13 +448,14 @@ func (s *Service) PermanentlyDelete(ctx context.Context, msg sqlcgen.Message, ac
 
 // DeleteLocal removes the row and queues a search deletion.
 func (s *Service) DeleteLocal(ctx context.Context, msg sqlcgen.Message) error {
-	if err := s.store.DeleteMessage(ctx, msg.ID); err != nil {
-		return fmt.Errorf("delete message: %w", err)
-	}
-	if _, err := s.store.EnqueueSearchJob(ctx, sqlcgen.EnqueueSearchJobParams{
-		ID: uuid.MustParse(platform.NewID()), MessageID: msg.ID, Op: "delete",
+	if err := s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
+		if err := q.DeleteMessage(ctx, msg.ID); err != nil {
+			return err
+		}
+		_, err := q.EnqueueSearchJob(ctx, sqlcgen.EnqueueSearchJobParams{ID: uuid.MustParse(platform.NewID()), MessageID: msg.ID, Op: "delete"})
+		return err
 	}); err != nil {
-		s.logger.Warn("queue search delete", "message", msg.ID, "error", err)
+		return fmt.Errorf("delete local message: %w", err)
 	}
 	s.hub.Publish("message.removed", map[string]any{"messageId": msg.ID.String(), "mailboxId": msg.MailboxID.String()})
 	return nil

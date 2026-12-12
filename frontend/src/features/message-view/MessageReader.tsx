@@ -651,7 +651,7 @@ export function MessageReader({
                     size="icon"
                     aria-label={message.marked ? t('reader.unmark') : t('reader.mark')}
                     aria-pressed={message.marked}
-                    onClick={() => update.mutate({ marked: !message.marked })}
+                    onClick={() => message.preserved ? setDeleteOpen(true) : update.mutate({ marked: !message.marked })}
                   >
                     <Star
                       className={message.marked ? 'size-4 fill-current' : 'size-4'}
@@ -790,8 +790,8 @@ export function MessageReader({
       <ConfirmDialog
         open={deleteOpen}
         onOpenChange={setDeleteOpen}
-        title={inTrash ? t('reader.deletePermanentTitle') : t('reader.delete')}
-        description={inTrash ? t('reader.deletePermanentConfirm') : t('reader.deleteConfirm')}
+        title={message?.preserved || inTrash ? t('reader.deletePermanentTitle') : t('reader.delete')}
+        description={message?.preserved ? t('reader.deletePreserved') : inTrash ? t('reader.deletePermanentConfirm') : t('reader.deleteConfirm')}
         confirmLabel={t('common.delete')}
         pending={remove.isPending}
         onConfirm={() => remove.mutate()}

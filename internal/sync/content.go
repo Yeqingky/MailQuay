@@ -263,6 +263,9 @@ func (s *Service) download(ctx context.Context, acct sqlcgen.Account, msg sqlcge
 	}
 	if err == nil && (acct.DownloadScope != "headers" || msg.LocalFlag || msg.PreservedAt != nil) {
 		if cacheErr := s.cacheRaw(ctx, acct, msg, raw, sizes); cacheErr != nil {
+			if msg.LocalFlag {
+				return nil, cacheErr
+			}
 			s.logger.Warn("cache message body", "message", msg.ID, "error", cacheErr)
 		}
 	}

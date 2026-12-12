@@ -259,6 +259,7 @@ const zhCN = {
     loadRemoteImages: '加载此发件人的图片',
     loadRemoteImagesHint: '此后将自动加载来自此发件人的图片.',
     imagesAllowed: '现已允许加载此发件人的远程图片.',
+    deletePreserved: '将永久删除这封邮件的本地保留副本。取消后会继续保留邮件和标记。',
     preserved: '这是已删除账号的本地保留副本.',
     archivedReadOnly: '本地归档邮件为只读.',
     attachmentsTitle: '附件',

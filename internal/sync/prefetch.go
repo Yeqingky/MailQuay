@@ -116,7 +116,7 @@ func (s *Service) prefetch(ctx context.Context, job sqlcgen.BodyJob) error {
 	if err != nil {
 		return err
 	}
-	if !s.shouldPrefetch(acct, msg) || acct.DeletedAt != nil {
+	if (!msg.LocalFlag && !s.shouldPrefetch(acct, msg)) || acct.DeletedAt != nil {
 		return nil
 	}
 	_, err = s.Body(ctx, msg, acct.DownloadScope == "full_with_attachments" && msg.AttachmentsState != "cached")
