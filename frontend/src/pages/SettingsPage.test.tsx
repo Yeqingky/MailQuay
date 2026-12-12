@@ -73,3 +73,9 @@ describe('SettingsPage', () => {
     });
   });
 });
+
+it('shows OAuth applications in a separate navigation group', async () => {
+  renderSettings('/settings/account');
+  expect(await screen.findByText(i18n.t('settings.groups.oauth'))).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: i18n.t('settings.nav.oauth') })).toHaveAttribute('href', '/settings/oauth');
+});

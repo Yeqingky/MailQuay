@@ -643,6 +643,7 @@ const en = {
       account: 'Account',
       mail: 'Mail',
       server: 'Server',
+      oauth: 'OAuth applications',
       about: 'About',
     },
     items: {
@@ -664,7 +665,7 @@ const en = {
       performance: 'Performance',
       server: 'Network and access',
       search: 'Search index',
-      oauth: 'OAuth applications',
+      oauth: 'Client credentials',
       about: 'About',
     },
     about: {

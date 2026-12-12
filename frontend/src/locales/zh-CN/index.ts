@@ -640,6 +640,7 @@ const zhCN = {
       account: '账号',
       mail: '邮件',
       server: '服务器',
+      oauth: 'OAuth 应用',
       about: '关于',
     },
     items: {
@@ -661,7 +662,7 @@ const zhCN = {
       performance: '性能与并发',
       server: '网络与访问',
       search: '搜索索引',
-      oauth: 'OAuth 应用',
+      oauth: '客户端凭据',
       about: '关于',
     },
     about: {

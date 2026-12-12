@@ -120,6 +120,11 @@ export const SETTINGS_NAV: NavGroup[] = [
         descriptionKey: 'settings.items.search',
         icon: Search,
       },
+    ],
+  },
+  {
+    labelKey: 'settings.groups.oauth',
+    items: [
       {
         group: 'oauth',
         href: '/settings/oauth',
