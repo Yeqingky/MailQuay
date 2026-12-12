@@ -41,7 +41,7 @@ import type { ComposeSeed } from '@/stores/compose';
 import { useErrorMessage } from '@/hooks/useErrorMessage';
 import { formatAddress, parseRecipientInput } from '@/lib/mail/address';
 import { formatBytes, formatDate, utcToZonedInput, zonedDateTimeToUtc } from '@/lib/format';
-import { sanitizeDraftHtml, sanitizeMailHtml, sanitizeQuotedHtml, textToHtml } from '@/lib/mail/sanitize';
+import { sanitizeDraftHtml, sanitizeQuotedHtml, textToHtml } from '@/lib/mail/sanitize';
 import type { Sender } from './senders';
 import {
   createDraft,
@@ -242,7 +242,7 @@ export function ComposeForm({
       if (!draftId) throw new Error('No draft');
       return fetchDraft(draftId);
     },
-    enabled: Boolean(draftId),
+    enabled: Boolean(draftId) && !initialized,
     retry: false,
   });
 
@@ -264,7 +264,7 @@ export function ComposeForm({
       bcc: parseRecipientInput(bcc),
       subject,
       bodyText: editorRef.current?.innerText ?? '',
-      bodyHtml: sanitizeMailHtml(editorRef.current?.innerHTML ?? '').html,
+      bodyHtml: sanitizeDraftHtml(editorRef.current?.innerHTML ?? ''),
       attachmentIds: attachments.map((attachment) => attachment.id),
     };
   };
@@ -278,19 +278,18 @@ export function ComposeForm({
     draftId,
     revision,
     getPayload: buildPayload,
-    onSaved: (draft) => {
+    onSaved: (draft, fields) => {
       draftIdRef.current = draft.id;
       revisionRef.current = draft.revision;
       setDraftId(draft.id);
       setRevision(draft.revision);
       setSavedAt(new Date(draft.updatedAt));
       setSaveError(null);
-      setAttachments(draft.attachments ?? []);
+      queryClient.setQueryData(draftKeys.detail(draft.id), draft);
       if (variant === 'page') window.name = draftWindowName(draft.id);
-      void queryClient.invalidateQueries({ queryKey: ['drafts'] });
-      const fields = buildPayloadRef.current();
-      if (fields) {
-        channelRef.current?.postMessage({
+      void queryClient.invalidateQueries({ queryKey: ['drafts', 'list'] });
+      if (channelRef.current) {
+        channelRef.current.postMessage({
           type: 'draft-saved',
           draftId: draft.id,
           revision: draft.revision,
@@ -311,7 +310,6 @@ export function ComposeForm({
     if (draftId) {
       if (draftQuery.isPending || sendersQuery.isPending) return;
       if (draftQuery.isError || !draftQuery.data) {
-        setInitialized(true);
         return;
       }
       const draft = draftQuery.data;
@@ -324,7 +322,7 @@ export function ComposeForm({
         (draft.bodyText ?? '').trim() === '' &&
         (draft.bodyHtml ?? '').trim() === '';
       const seedFields =
-        storedSeed?.message && storedSeed.mode !== 'new' && found
+        draftEmpty && storedSeed?.message && storedSeed.mode !== 'new' && found
           ? initialFields(storedSeed, found, i18n.language, timezone, t)
           : null;
       setSender(found);
@@ -338,7 +336,7 @@ export function ComposeForm({
           (draft.bcc?.length ?? 0) > 0 ||
           (seedFields?.cc.length ?? 0) > 0,
       );
-      setEditorSeed(seedFields ? seedFields.html : draft.bodyHtml || `<p>${draft.bodyText}</p>`);
+      setEditorSeed(seedFields ? seedFields.html : draft.bodyHtml || textToHtml(draft.bodyText));
       setAttachments(draft.attachments ?? []);
       setRevision(draft.revision);
       revisionRef.current = draft.revision;
@@ -415,7 +413,7 @@ export function ComposeForm({
         window.focus();
         return;
       }
-      if (data.type === 'draft-sent' && data.draftId === draftIdRef.current) {
+      if (data.type === 'draft-sent' && data.draftId === draftIdRef.current && !saverRef.current.pending()) {
         saverRef.current.cancel();
         onCloseRef.current();
         return;
@@ -424,6 +422,7 @@ export function ComposeForm({
         data.type === 'draft-saved' &&
         data.draftId === draftIdRef.current &&
         data.revision > revisionRef.current &&
+        !saverRef.current.pending() &&
         document.activeElement !== editorRef.current
       ) {
         revisionRef.current = data.revision;
@@ -436,22 +435,35 @@ export function ComposeForm({
         setEditorSeed(data.fields.bodyHtml);
         setSavedAt(new Date());
         setSaveError(null);
-        saverRef.current.markClean();
+        if (draftIdRef.current) {
+          const current = queryClient.getQueryData<Draft>(draftKeys.detail(draftIdRef.current));
+          if (current) saverRef.current.prime({ ...current, ...data.fields, revision: data.revision });
+        }
       }
     };
     return () => {
       channel.close();
       channelRef.current = null;
     };
-  }, []);
+  }, [queryClient]);
 
   useEffect(() => {
-    const handlePageHide = () => {
-      if (initialized && sender) void saverRef.current.flush();
+    const protectEdits = (event: BeforeUnloadEvent) => {
+      if (!saverRef.current.pending() && !uploading) return;
+      event.preventDefault();
+      event.returnValue = true;
+      void saverRef.current.flush().catch(() => undefined);
     };
+    const handlePageHide = () => {
+      if (initialized && sender) void saverRef.current.flush().catch(() => undefined);
+    };
+    window.addEventListener('beforeunload', protectEdits);
     window.addEventListener('pagehide', handlePageHide);
-    return () => window.removeEventListener('pagehide', handlePageHide);
-  }, [sender, initialized]);
+    return () => {
+      window.removeEventListener('beforeunload', protectEdits);
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }, [sender, initialized, uploading]);
 
   const touch = () => {
     setSaveError(null);
@@ -487,7 +499,7 @@ export function ComposeForm({
   };
 
   const requestClose = async () => {
-    if (closeRequestedRef.current) return;
+    if (closeRequestedRef.current || uploading || sending) return;
     closeRequestedRef.current = true;
     setClosing(true);
     try {
@@ -581,7 +593,7 @@ export function ComposeForm({
           : t('compose.newTitle');
 
   if (
-    (draftId && draftQuery.isPending) ||
+    (!initialized && draftId && draftQuery.isPending) ||
     (!draftId && sendersQuery.isPending) ||
     (!initialized && settingsQuery.isPending)
   ) {
@@ -592,7 +604,7 @@ export function ComposeForm({
     return <ErrorState error={sendersQuery.error} onRetry={() => void sendersQuery.refetch()} />;
   }
 
-  if (draftId && draftQuery.isError) {
+  if (!initialized && draftId && draftQuery.isError) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 p-6">
         <ErrorState error={draftQuery.error} onRetry={() => void draftQuery.refetch()} />
@@ -652,14 +664,14 @@ export function ComposeForm({
         : t('compose.newDraft');
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-background">
+    <div inert={sending || closing} className="flex h-full min-h-0 flex-col bg-background">
       <div className="flex h-14 shrink-0 items-center gap-2 border-b px-3">
         <div className="flex items-center">
           <Button
             size="sm"
             className="gap-1.5 rounded-r-none"
             onClick={() => void runSend()}
-            disabled={sending || closing}
+            disabled={sending || closing || uploading}
           >
             {sending ? (
               <Loader2 className="size-4 animate-spin" aria-hidden="true" />
@@ -674,7 +686,7 @@ export function ComposeForm({
                 size="sm"
                 className="rounded-l-none border-l border-primary-foreground/20 px-1.5"
                 aria-label={t('common.more')}
-                disabled={sending || closing}
+                disabled={sending || closing || uploading}
               >
                 <ChevronDown className="size-4" aria-hidden="true" />
               </Button>
@@ -707,7 +719,7 @@ export function ComposeForm({
           size="icon-sm"
           aria-label={t('compose.close')}
           onClick={() => void requestClose()}
-          disabled={closing}
+          disabled={closing || sending || uploading}
         >
           <X className="size-4" aria-hidden="true" />
         </Button>
@@ -986,7 +998,7 @@ export function ComposeForm({
             </Button>
             <Button
               onClick={() => void runSend(scheduleValue)}
-              disabled={sending || scheduleValue === ''}
+              disabled={sending || uploading || scheduleValue === ''}
             >
               {t('compose.scheduling')}
             </Button>

@@ -1,0 +1,47 @@
+import '@/lib/i18n';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, fireEvent, render, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
+import { afterEach, expect, it, vi } from 'vitest';
+import { accountKeys } from '@/features/accounts/api';
+import { settingsKeys } from '@/features/settings/api';
+import { ComposeForm } from './ComposeForm';
+import { createDraft, updateDraft, type Draft } from './draft-api';
+
+vi.mock('./draft-api', async (original) => ({
+  ...(await original<typeof import('./draft-api')>()),
+  createDraft: vi.fn(), updateDraft: vi.fn(),
+}));
+
+afterEach(() => { vi.useRealTimers(); });
+
+it('keeps the editable DOM and recent input when an earlier save completes', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+  client.setQueryData(accountKeys.list, [{ id: 'a', name: 'Sender', email: 'a@example.com' }]);
+  client.setQueryData(settingsKeys.detail, { timezone: 'UTC' });
+  const first = Promise.withResolvers<Draft>();
+  vi.mocked(createDraft).mockReturnValue(first.promise);
+  const saved = { id: 'd', revision: 1, updatedAt: new Date().toISOString() } as Draft;
+  vi.mocked(updateDraft).mockResolvedValue({ ...saved, revision: 2 });
+  const { container } = render(
+    <MemoryRouter><QueryClientProvider client={client}>
+      <ComposeForm seed={{ mode: 'new' }} variant="overlay" onClose={vi.fn()} />
+    </QueryClientProvider></MemoryRouter>,
+  );
+  const editor = await waitFor(() => {
+    const node = container.querySelector('[contenteditable="true"]');
+    if (!(node instanceof HTMLElement)) throw new Error('missing editor');
+    return node;
+  });
+  vi.useFakeTimers();
+  editor.innerHTML = '<p>first</p>';
+  fireEvent.input(editor);
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  editor.innerHTML = '<p>latest</p>';
+  fireEvent.input(editor);
+  await act(async () => { first.resolve(saved); await first.promise; });
+  expect(editor.isConnected).toBe(true);
+  expect(editor.textContent).toBe('latest');
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  expect(updateDraft).toHaveBeenCalledWith('d', expect.objectContaining({bodyHtml: '<p>latest</p>', revision: 1}));
+});
