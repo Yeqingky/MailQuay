@@ -94,7 +94,7 @@ func (q *Queries) CountMarked(ctx context.Context) (int64, error) {
 }
 
 const countMessagesInMailbox = `-- name: CountMessagesInMailbox :one
-SELECT count(*) FROM messages WHERE mailbox_id = $1
+SELECT count(*) FROM messages WHERE mailbox_id = $1 AND preserved_at IS NULL
 `
 
 func (q *Queries) CountMessagesInMailbox(ctx context.Context, mailboxID uuid.UUID) (int64, error) {
@@ -134,7 +134,7 @@ func (q *Queries) CountUnifiedUnread(ctx context.Context) (int64, error) {
 const countUnread = `-- name: CountUnread :one
 SELECT count(*) FROM messages m JOIN mailboxes mb ON mb.id = m.mailbox_id
 WHERE ($1::uuid IS NULL OR m.account_id = $1::uuid)
-  AND mb.role NOT IN ('sent', 'drafts', 'trash')
+  AND m.preserved_at IS NULL AND mb.role NOT IN ('sent', 'drafts', 'trash')
   AND NOT ('\Seen' = ANY(m.flags))
 `
 
@@ -146,7 +146,7 @@ func (q *Queries) CountUnread(ctx context.Context, accountID *uuid.UUID) (int64,
 }
 
 const countUnreadInMailbox = `-- name: CountUnreadInMailbox :one
-SELECT count(*) FROM messages WHERE mailbox_id = $1 AND NOT ('\Seen' = ANY(flags))
+SELECT count(*) FROM messages WHERE mailbox_id = $1 AND preserved_at IS NULL AND NOT ('\Seen' = ANY(flags))
 `
 
 func (q *Queries) CountUnreadInMailbox(ctx context.Context, mailboxID uuid.UUID) (int64, error) {
@@ -175,7 +175,7 @@ func (q *Queries) DeleteMessage(ctx context.Context, id uuid.UUID) error {
 }
 
 const deleteMessagesByMailbox = `-- name: DeleteMessagesByMailbox :many
-DELETE FROM messages WHERE mailbox_id = $1 RETURNING id
+DELETE FROM messages WHERE mailbox_id = $1 AND NOT local_flag AND preserved_at IS NULL RETURNING id
 `
 
 func (q *Queries) DeleteMessagesByMailbox(ctx context.Context, mailboxID uuid.UUID) ([]uuid.UUID, error) {
@@ -479,7 +479,7 @@ func (q *Queries) FindMessagesByHeaders(ctx context.Context, arg FindMessagesByH
 
 const findMovedMessageByHeader = `-- name: FindMovedMessageByHeader :one
 SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at, body_sha256 FROM messages
-WHERE mailbox_id = $1 AND uid IS NULL
+WHERE mailbox_id = $1 AND uid IS NULL AND preserved_at IS NULL
   AND message_id_header <> ''
   AND lower(trim(both '<>' from message_id_header)) = lower(trim(both '<>' from $2::text))
 ORDER BY created_at DESC
@@ -652,7 +652,7 @@ func (q *Queries) GetMessagesByDedupe(ctx context.Context, arg GetMessagesByDedu
 }
 
 const hasMovedMessages = `-- name: HasMovedMessages :one
-SELECT EXISTS (SELECT 1 FROM messages WHERE mailbox_id=$1 AND uid IS NULL AND message_id_header <> '')
+SELECT EXISTS (SELECT 1 FROM messages WHERE mailbox_id=$1 AND uid IS NULL AND preserved_at IS NULL AND message_id_header <> '')
 `
 
 func (q *Queries) HasMovedMessages(ctx context.Context, mailboxID uuid.UUID) (bool, error) {
@@ -884,7 +884,7 @@ func (q *Queries) ListBodiesToTrim(ctx context.Context, accountID uuid.UUID) ([]
 
 const listGhostMessageIDs = `-- name: ListGhostMessageIDs :many
 SELECT m.id FROM messages m
-WHERE m.uid IS NULL
+WHERE m.uid IS NULL AND m.preserved_at IS NULL AND NOT m.local_flag
   AND EXISTS (
       SELECT 1 FROM messages d
       WHERE d.account_id = m.account_id
@@ -946,7 +946,7 @@ func (q *Queries) ListMailboxIDsForDedupe(ctx context.Context, arg ListMailboxID
 
 const listMailboxMessages = `-- name: ListMailboxMessages :many
 SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at, body_sha256 FROM messages
-WHERE mailbox_id = $1
+WHERE mailbox_id = $1 AND preserved_at IS NULL
   AND ($2::timestamptz IS NULL OR (received_at, id) < ($2::timestamptz, $3::uuid))
 ORDER BY received_at DESC, id DESC
 LIMIT $4
@@ -1019,7 +1019,7 @@ func (q *Queries) ListMailboxMessages(ctx context.Context, arg ListMailboxMessag
 
 const listMailboxUnreadMessages = `-- name: ListMailboxUnreadMessages :many
 SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at, body_sha256 FROM messages
-WHERE mailbox_id = $1 AND NOT ('\Seen' = ANY(flags))
+WHERE mailbox_id = $1 AND preserved_at IS NULL AND NOT ('\Seen' = ANY(flags))
   AND ($2::timestamptz IS NULL OR (received_at, id) < ($2::timestamptz, $3::uuid))
 ORDER BY received_at DESC, id DESC
 LIMIT $4
@@ -1375,7 +1375,7 @@ WITH ranked AS (
     ) AS rn
     FROM messages m
     JOIN mailboxes mb ON mb.id = m.mailbox_id
-    WHERE mb.role = $4
+    WHERE mb.role = $4 AND m.preserved_at IS NULL
       AND ($5::uuid IS NULL OR m.account_id = $5::uuid)
 )
 SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at, body_sha256, rn FROM ranked
@@ -2018,6 +2018,19 @@ type MoveMessageParams struct {
 
 func (q *Queries) MoveMessage(ctx context.Context, arg MoveMessageParams) error {
 	_, err := q.db.Exec(ctx, moveMessage, arg.ID, arg.MailboxID, arg.Uid)
+	return err
+}
+
+const preserveMailboxMarks = `-- name: PreserveMailboxMarks :exec
+WITH retained AS (
+    UPDATE messages SET uid=NULL, modseq=NULL, preserved_at=now(), updated_at=now()
+    WHERE mailbox_id=$1 AND local_flag AND preserved_at IS NULL RETURNING id
+)
+DELETE FROM body_jobs WHERE message_id IN (SELECT id FROM retained)
+`
+
+func (q *Queries) PreserveMailboxMarks(ctx context.Context, mailboxID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, preserveMailboxMarks, mailboxID)
 	return err
 }
 

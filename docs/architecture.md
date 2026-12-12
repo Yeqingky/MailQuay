@@ -209,7 +209,7 @@ IMAP 连接池:
 
 - 支持 `CONDSTORE` 时读取 `HIGHESTMODSEQ`, 并用 `UID FETCH ... CHANGEDSINCE` 更新变更标志; 不支持时回退到 UID 增量搜索和最近窗口标志刷新.
 - 当前锁定的 `github.com/emersion/go-imap/v2 v2.0.0-beta.8` 未提供 QRESYNC `SELECT` / `VANISHED` API, 因此不能启用 QRESYNC 删除变更同步.
-- 远端写操作在取得账号锁后重新读取队列，SELECT 时检查 `UIDVALIDITY`，不匹配则暂停写入并触发同步。`UIDVALIDITY` 变化表示服务端重建了 UID 空间, 清空该文件夹的本地消息并重新同步, 同时丢弃该文件夹的 `pending_ops`, 避免用旧 UID 执行写操作.
+- 远端写操作在取得账号锁后重新读取队列，SELECT 时检查 `UIDVALIDITY`，不匹配则暂停写入并触发同步。`UIDVALIDITY` 变化表示服务端重建了 UID 空间, 将已标记邮件转为本地保留副本，解除旧 UID 关联，清理其余旧记录后重新同步, 同时丢弃该文件夹的 `pending_ops`, 避免用旧 UID 执行写操作.
 - 标志对账在邮箱增量同步中按 `HIGHESTMODSEQ` 执行; 不再用独立的 15 分钟轮询.
 - 已读状态变更, 移动和删除在本地提交后立即重算受影响文件夹的 `total` 和 `unread`, 并推送 `mailbox.updated`; 侧边栏计数不等待下一轮同步.
 - 本地移动先把消息 UID 置空, 由 `pending_ops` 里的 `move` 执行远端移动; MOVE 或 COPY 返回目标 UID (`COPYUID`) 时立即回写, 并按目标 UID 删除并发同步可能插入的重复行.

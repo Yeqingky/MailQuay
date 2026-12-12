@@ -25,6 +25,9 @@ func (s *Service) Body(ctx context.Context, msg sqlcgen.Message, force bool) (me
 	}
 	part := ""
 	sha := msg.RawSha256
+	if msg.PreservedAt != nil && sha == "" {
+		sha = msg.BodySha256
+	}
 	if acct.DownloadScope == "full_no_attachments" && !msg.LocalFlag && msg.PreservedAt == nil {
 		part = "body"
 		if sha == "" {

@@ -295,6 +295,28 @@ func TestIMAPInitialSyncAndBodyFetch(t *testing.T) {
 			t.Fatalf("prefetch after restart: %s %v", msg.BodyState, err)
 		}
 	}
+	restarted.Stop()
+	marked := true
+	if _, err := messages.Update(ctx, firstID, nil, &marked); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := messages.Body(ctx, firstID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, `UPDATE mailboxes SET uidvalidity=uidvalidity+1 WHERE id=$1`, inbox.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncer.SyncNow(ctx, acct.ID); err != nil {
+		t.Fatal(err)
+	}
+	preserved, err := st.GetMessage(ctx, firstID)
+	if err != nil || !preserved.LocalFlag || preserved.Uid != nil || preserved.PreservedAt == nil || !blobs.HasBlob(preserved.RawSha256) {
+		t.Fatalf("lost marked cache on UID reset: %v", err)
+	}
+	if rows, err := st.ListMailboxMessages(ctx, sqlcgen.ListMailboxMessagesParams{MailboxID: inbox.ID, PageLimit: 10}); err != nil || len(rows) != 2 {
+		t.Fatalf("visible messages after UID reset=%d err=%v", len(rows), err)
+	}
+
 }
 
 func resetSchema(t *testing.T, ctx context.Context, dsn string) {

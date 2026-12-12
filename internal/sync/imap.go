@@ -289,6 +289,9 @@ func (s *Service) mailboxNewUIDs(ctx context.Context, client *imapclient.Client,
 
 func (s *Service) clearMailbox(ctx context.Context, mb sqlcgen.Mailbox) error {
 	return s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
+		if err := q.PreserveMailboxMarks(ctx, mb.ID); err != nil {
+			return err
+		}
 		ids, err := q.DeleteMessagesByMailbox(ctx, mb.ID)
 		if err != nil {
 			return err

@@ -64,7 +64,7 @@ SELECT * FROM messages WHERE id = $1;
 
 -- name: ListMailboxMessages :many
 SELECT * FROM messages
-WHERE mailbox_id = sqlc.arg(mailbox_id)
+WHERE mailbox_id = sqlc.arg(mailbox_id) AND preserved_at IS NULL
   AND (sqlc.narg(cursor_received)::timestamptz IS NULL OR (received_at, id) < (sqlc.narg(cursor_received)::timestamptz, sqlc.narg(cursor_id)::uuid))
 ORDER BY received_at DESC, id DESC
 LIMIT sqlc.arg(page_limit);
@@ -136,8 +136,15 @@ UPDATE messages SET mailbox_id = $2, uid = $3, updated_at = now() WHERE id = $1;
 -- name: DeleteMessage :exec
 DELETE FROM messages WHERE id = $1;
 
+-- name: PreserveMailboxMarks :exec
+WITH retained AS (
+    UPDATE messages SET uid=NULL, modseq=NULL, preserved_at=now(), updated_at=now()
+    WHERE mailbox_id=$1 AND local_flag AND preserved_at IS NULL RETURNING id
+)
+DELETE FROM body_jobs WHERE message_id IN (SELECT id FROM retained);
+
 -- name: DeleteMessagesByMailbox :many
-DELETE FROM messages WHERE mailbox_id = $1 RETURNING id;
+DELETE FROM messages WHERE mailbox_id = $1 AND NOT local_flag AND preserved_at IS NULL RETURNING id;
 
 -- name: DeleteCleanupMessages :exec
 DELETE FROM messages WHERE id=ANY(sqlc.arg(ids)::uuid[]) AND preserved_at IS NULL;
@@ -148,14 +155,14 @@ SELECT id,local_flag FROM messages WHERE account_id = $1 AND preserved_at IS NUL
 -- name: CountUnread :one
 SELECT count(*) FROM messages m JOIN mailboxes mb ON mb.id = m.mailbox_id
 WHERE (sqlc.narg(account_id)::uuid IS NULL OR m.account_id = sqlc.narg(account_id)::uuid)
-  AND mb.role NOT IN ('sent', 'drafts', 'trash')
+  AND m.preserved_at IS NULL AND mb.role NOT IN ('sent', 'drafts', 'trash')
   AND NOT ('\Seen' = ANY(m.flags));
 
 -- name: CountMarked :one
 SELECT count(*) FROM messages WHERE local_flag;
 
 -- name: CountMessagesInMailbox :one
-SELECT count(*) FROM messages WHERE mailbox_id = $1;
+SELECT count(*) FROM messages WHERE mailbox_id = $1 AND preserved_at IS NULL;
 
 -- name: ListMarkedForAccount :many
 SELECT m.* FROM messages m WHERE m.account_id = $1 AND m.local_flag ORDER BY m.received_at DESC;
@@ -240,7 +247,7 @@ SELECT count(*) FROM drafts WHERE status <> 'sent';
 SELECT COALESCE(sum(mb.total), 0)::bigint FROM mailboxes mb WHERE mb.role = $1;
 
 -- name: CountUnreadInMailbox :one
-SELECT count(*) FROM messages WHERE mailbox_id = $1 AND NOT ('\Seen' = ANY(flags));
+SELECT count(*) FROM messages WHERE mailbox_id = $1 AND preserved_at IS NULL AND NOT ('\Seen' = ANY(flags));
 
 -- name: GetMessagesByDedupe :many
 SELECT * FROM messages WHERE account_id = $1 AND dedupe_key = $2 ORDER BY id FOR UPDATE;
@@ -258,7 +265,7 @@ WHERE mailbox_id = sqlc.arg(mailbox_id) AND uid = sqlc.arg(uid)::bigint
 
 -- name: FindMovedMessageByHeader :one
 SELECT * FROM messages
-WHERE mailbox_id = sqlc.arg(mailbox_id) AND uid IS NULL
+WHERE mailbox_id = sqlc.arg(mailbox_id) AND uid IS NULL AND preserved_at IS NULL
   AND message_id_header <> ''
   AND lower(trim(both '<>' from message_id_header)) = lower(trim(both '<>' from sqlc.arg(message_id_header)::text))
 ORDER BY created_at DESC
@@ -266,7 +273,7 @@ LIMIT 1;
 
 -- name: ListGhostMessageIDs :many
 SELECT m.id FROM messages m
-WHERE m.uid IS NULL
+WHERE m.uid IS NULL AND m.preserved_at IS NULL AND NOT m.local_flag
   AND EXISTS (
       SELECT 1 FROM messages d
       WHERE d.account_id = m.account_id
@@ -309,7 +316,7 @@ WITH ranked AS (
     ) AS rn
     FROM messages m
     JOIN mailboxes mb ON mb.id = m.mailbox_id
-    WHERE mb.role = sqlc.arg(role)
+    WHERE mb.role = sqlc.arg(role) AND m.preserved_at IS NULL
       AND (sqlc.narg(account_id)::uuid IS NULL OR m.account_id = sqlc.narg(account_id)::uuid)
 )
 SELECT * FROM ranked
@@ -320,7 +327,7 @@ LIMIT sqlc.arg(page_limit);
 
 -- name: ListMailboxUnreadMessages :many
 SELECT * FROM messages
-WHERE mailbox_id = sqlc.arg(mailbox_id) AND NOT ('\Seen' = ANY(flags))
+WHERE mailbox_id = sqlc.arg(mailbox_id) AND preserved_at IS NULL AND NOT ('\Seen' = ANY(flags))
   AND (sqlc.narg(cursor_received)::timestamptz IS NULL OR (received_at, id) < (sqlc.narg(cursor_received)::timestamptz, sqlc.narg(cursor_id)::uuid))
 ORDER BY received_at DESC, id DESC
 LIMIT sqlc.arg(page_limit);
@@ -332,7 +339,7 @@ SELECT DISTINCT mailbox_id FROM messages WHERE account_id = $1 AND dedupe_key = 
 SELECT uid::bigint FROM messages WHERE mailbox_id=sqlc.arg(mailbox_id) AND uid >= sqlc.arg(from_uid)::bigint;
 
 -- name: HasMovedMessages :one
-SELECT EXISTS (SELECT 1 FROM messages WHERE mailbox_id=$1 AND uid IS NULL AND message_id_header <> '');
+SELECT EXISTS (SELECT 1 FROM messages WHERE mailbox_id=$1 AND uid IS NULL AND preserved_at IS NULL AND message_id_header <> '');
 
 -- name: SetPartialBody :execrows
 UPDATE messages SET body_sha256=$2, raw_sha256='', body_state='cached', updated_at=now()

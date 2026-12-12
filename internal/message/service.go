@@ -249,7 +249,10 @@ func (s *Service) Update(ctx context.Context, id uuid.UUID, unread, marked *bool
 			}
 			if marked != nil {
 				if !*marked && row.PreservedAt != nil {
-					return ErrPreserved
+					if row.ID == id {
+						return ErrPreserved
+					}
+					continue
 				}
 				if err := q.SetMessageLocalFlag(ctx, sqlcgen.SetMessageLocalFlagParams{ID: row.ID, LocalFlag: *marked}); err != nil {
 					return err
