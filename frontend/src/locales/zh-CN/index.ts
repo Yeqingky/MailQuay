@@ -775,10 +775,8 @@ const zhCN = {
       preserveMarkedHint: '保留的邮件仍可阅读和搜索, 但不会出现在全部收件中.',
       listBehavior: '邮件列表',
       listBehaviorHint: '控制未读视图与实时更新如何处理邮件.',
-      removeReadImmediately: '立即移除已读邮件',
-      removeReadImmediatelyHint: '在未读列表中, 邮件一旦标为已读就移出列表, 阅读窗格继续显示正文.',
       prependNewMessages: '新邮件插入顶部',
-      prependNewMessagesHint: '新邮件到达时直接插入当前列表. 关闭后改为显示可点击的新邮件提示.',
+      prependNewMessagesHint: '新邮件到达时直接插入列表，关闭后显示可点击的提示。未读列表在切换文件夹后重新进入时更新。',
       sentDrafts: '已发送与草稿',
       sentSyncMode: '已发送文件夹同步',
       sentSyncOptions: {

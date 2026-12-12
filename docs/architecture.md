@@ -472,7 +472,7 @@ sequenceDiagram
 - 环境变量 `MAILQUAY_PUBLIC_URL` 和 `MAILQUAY_TRUSTED_PROXIES` 只作为首次启动的默认值, 数据库中存在同名字段后以数据库为准.
 - OAuth 客户端密钥使用主密钥加密后写入 `settings`, API 只返回是否已配置, 不回传明文.
 - 网络头像总开关和 Gravatar, BIMI, Google favicon 子开关保存在 `settings`, 在"网络与访问"设置中修改; 前端只传 `email` 和 `size`, 后端按 Gravatar, BIMI, 发信域名 favicon 顺序解析并直接返回图片, 响应带 `Cache-Control` 和 `ETag`, 条件请求返回 304; 关闭的模块不会发起外部请求.
-- `remove_read_immediately` 和 `prepend_new_messages` 是邮件列表展示偏好, 保存在 `settings`, 默认分别为关闭和开启; 只影响前端列表和阅读窗格, 不改变同步, 标记已读时机或远端状态.
+- 全局及账号未读视图在进入时加载，滚动时按游标追加。已读状态就地更新，保留行和顺序。新邮件、批量同步和重连只更新计数，切换文件夹再进入时重新加载未读列表。其他实时列表按 `prepend_new_messages` 选择直接插入或显示新邮件提示，默认直接插入。
 - BIMI 读取 `default._bimi` 的 `l=` SVG, 不校验证书; 仅允许 HTTPS 443 和非私有地址, 限制大小并拒绝脚本, 事件处理器和外部引用, 防止 SSRF 和脚本注入.
 - 修改后新任务和新请求立即使用新值; 正在运行的同步或发送任务继续使用旧值.
 

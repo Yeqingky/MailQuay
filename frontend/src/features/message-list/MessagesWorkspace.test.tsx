@@ -1,12 +1,13 @@
 import '@/lib/i18n';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { useMemo } from 'react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useUiStore } from '@/stores/ui';
 import { publishMailEvent } from '@/lib/events/bus';
-import type { MessageSummary } from './api';
+import { patchMessageCaches } from './messageCache';
+import type { ListMessagesParams, MessageSummary } from './api';
 import { fetchMessages, messageKeys } from './api';
 import { MessagesWorkspace, type WorkspaceQuery } from './MessagesWorkspace';
 import { useMessageList } from './useMessages';
@@ -27,7 +28,8 @@ vi.mock('./api', async (importOriginal) => {
   return { ...actual, fetchMessages: vi.fn() };
 });
 
-const params = { view: 'unread' as const, limit: 50 };
+const params = { view: 'all' as const, limit: 50 };
+const unread = { view: 'unread' as const, limit: 50 };
 
 function makeMessage(overrides: Partial<MessageSummary> & { id: string }): MessageSummary {
   return {
@@ -46,11 +48,12 @@ function makeMessage(overrides: Partial<MessageSummary> & { id: string }): Messa
 }
 
 /** Real list query so event handling can be asserted through fetchMessages. */
-function LiveList() {
+function LiveList({ params: scopeParams = params }: { params?: ListMessagesParams }) {
+  const params = scopeParams;
   const list = useMessageList(params, true);
   const scope = useMemo(
     () => ({ params, matches: (message: MessageSummary) => message.unread }),
-    [],
+    [params],
   );
   return (
     <MessagesWorkspace
@@ -85,13 +88,12 @@ const queryStub: WorkspaceQuery = {
 
 function renderWorkspace(options: {
   messages: MessageSummary[];
-  removeReadImmediately: boolean;
+  listParams?: ListMessagesParams;
   prependNewMessages: boolean;
   client?: QueryClient;
   resetKey?: string;
 }) {
   vi.mocked(useMailListPreferences).mockReturnValue({
-    removeReadImmediately: options.removeReadImmediately,
     prependNewMessages: options.prependNewMessages,
   });
   const client =
@@ -107,7 +109,7 @@ function renderWorkspace(options: {
         emptyBody="Nothing here"
         resetKey={resetKey}
         scope={{
-          params,
+          params: options.listParams ?? unread,
           matches: (message) => message.unread && message.accountId === 'acc-1',
         }}
       />
@@ -132,7 +134,6 @@ describe('MessagesWorkspace selection', () => {
     const message = makeMessage({ id: 'm1' });
     const view = renderWorkspace({
       messages: [message],
-      removeReadImmediately: false,
       prependNewMessages: true,
     });
 
@@ -149,7 +150,6 @@ describe('MessagesWorkspace selection', () => {
     const message = makeMessage({ id: 'm1', snippet: 'the <mark>invoice</mark> is late' });
     const view = renderWorkspace({
       messages: [message],
-      removeReadImmediately: false,
       prependNewMessages: true,
     });
 
@@ -158,12 +158,11 @@ describe('MessagesWorkspace selection', () => {
     expect(view.container.textContent).not.toContain('<mark>');
   });
 
-  it('drops the read row immediately but keeps the reader open', async () => {
+  it('keeps a read row after closing the reader', async () => {
     const user = userEvent.setup();
     const message = makeMessage({ id: 'm1' });
     const view = renderWorkspace({
       messages: [message],
-      removeReadImmediately: true,
       prependNewMessages: true,
     });
 
@@ -171,12 +170,12 @@ describe('MessagesWorkspace selection', () => {
     view.rerenderWith([{ ...message, unread: false }]);
 
     expect(screen.getByText('reader:m1')).toBeInTheDocument();
-    expect(
-      screen.queryByRole('button', { name: 'Open message from Alice' }),
-    ).not.toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByText('reader:m1')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Open message from Alice' })).toBeInTheDocument();
   });
 
-  it('removes the retained row after selecting another message', async () => {
+  it('retains previously read rows after selecting another message', async () => {
     const user = userEvent.setup();
     const first = makeMessage({ id: 'm1' });
     const second = makeMessage({
@@ -186,7 +185,6 @@ describe('MessagesWorkspace selection', () => {
     });
     const view = renderWorkspace({
       messages: [first, second],
-      removeReadImmediately: false,
       prependNewMessages: true,
     });
 
@@ -196,7 +194,7 @@ describe('MessagesWorkspace selection', () => {
 
     await user.click(screen.getByRole('button', { name: 'Open message from Bob' }));
 
-    expect(screen.queryByRole('button', { name: 'Open message from Alice' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Open message from Alice' })).toBeInTheDocument();
     expect(screen.getByText('reader:m2')).toBeInTheDocument();
   });
 
@@ -205,7 +203,6 @@ describe('MessagesWorkspace selection', () => {
     const message = makeMessage({ id: 'm1' });
     const view = renderWorkspace({
       messages: [message],
-      removeReadImmediately: false,
       prependNewMessages: true,
       resetKey: 'folder-a',
     });
@@ -218,6 +215,39 @@ describe('MessagesWorkspace selection', () => {
     expect(screen.queryByText('reader:m1')).not.toBeInTheDocument();
   });
 
+  it.each([unread, { ...unread, accountId: 'acc-1', mailboxId: 'mb-1' }])(
+    'refreshes $view only on re-entry for $mailboxId', async (scope) => {
+      const client = new QueryClient({ defaultOptions: { queries: { staleTime: 60_000 } } });
+      vi.mocked(useMailListPreferences).mockReturnValue({ prependNewMessages: !('mailboxId' in scope) });
+      const initial = makeMessage({ id: 'old', subject: 'Initially unread' });
+      const arrival = makeMessage({ id: 'new', subject: 'Just arrived' });
+      vi.mocked(fetchMessages).mockResolvedValueOnce({ messages: [initial] }).mockResolvedValue({ messages: [arrival] });
+      const ui = (visible: boolean) => (
+        <QueryClientProvider client={client}>
+          {visible && <LiveList params={scope} />}
+        </QueryClientProvider>
+      );
+      const view = render(ui(true));
+      await screen.findByText('Initially unread');
+      await act(async () => {
+        patchMessageCaches(client, (row) => ({ ...row, unread: false }));
+        publishMailEvent('message.new', { messageId: arrival.id, message: arrival });
+        publishMailEvent('mailbox.updated', { mailboxId: initial.mailboxId });
+        publishMailEvent('stream.reconnected', {});
+        await client.invalidateQueries({ queryKey: messageKeys.all });
+      });
+      expect(fetchMessages).toHaveBeenCalledTimes(1);
+      expect(screen.getByText('Initially unread')).toBeInTheDocument();
+      expect(screen.queryByText('Just arrived')).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /new message/ })).not.toBeInTheDocument();
+      view.rerender(ui(false));
+      view.rerender(ui(true));
+      await screen.findByText('Just arrived');
+      expect(screen.queryByText('Initially unread')).not.toBeInTheDocument();
+      expect(fetchMessages).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it('queues new messages behind a notice when automatic insertion is off', async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     client.setQueryData(messageKeys.list(params), {
@@ -226,7 +256,7 @@ describe('MessagesWorkspace selection', () => {
     });
     renderWorkspace({
       messages: [],
-      removeReadImmediately: false,
+      listParams: params,
       prependNewMessages: false,
       client,
     });
@@ -251,7 +281,6 @@ describe('MessagesWorkspace selection', () => {
 
   it('inserts new messages at the top when automatic insertion is on', async () => {
     vi.mocked(useMailListPreferences).mockReturnValue({
-      removeReadImmediately: false,
       prependNewMessages: true,
     });
     const existing = makeMessage({ id: 'm1' });

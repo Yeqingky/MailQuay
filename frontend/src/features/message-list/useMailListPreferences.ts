@@ -2,7 +2,6 @@ import { useQuery } from '@tanstack/react-query';
 import { fetchSettings, settingsKeys } from '@/features/settings/api';
 
 export interface MailListPreferences {
-  removeReadImmediately: boolean;
   prependNewMessages: boolean;
 }
 
@@ -17,7 +16,6 @@ export function useMailListPreferences(): MailListPreferences {
     staleTime: 60_000,
   });
   return {
-    removeReadImmediately: query.data?.removeReadImmediately ?? false,
     prependNewMessages: query.data?.prependNewMessages ?? true,
   };
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { MailSplit } from '@/components/layout/MailSplit';
 import { MessageList } from './MessageList';
@@ -18,7 +18,7 @@ import { readEventMessage } from './eventPayload';
 import {
   compareMessageOrder,
   insertMessageIntoCache,
-  insertMessageSorted,
+  patchMessageCaches,
 } from './messageCache';
 import { useMailListPreferences } from './useMailListPreferences';
 
@@ -81,11 +81,10 @@ export function MessagesWorkspace({
   resetKey?: string;
 }) {
   const [selection, setSelection] = useState<Selection | null>(null);
-  const [selectedSummary, setSelectedSummary] = useState<MessageSummary | null>(null);
   const [pending, setPending] = useState<MessageSummary[]>([]);
   const setMobilePane = useUiStore((state) => state.setMobilePane);
   const { launch } = useComposeLauncher();
-  const { removeReadImmediately, prependNewMessages } = useMailListPreferences();
+  const { prependNewMessages } = useMailListPreferences();
   const queryClient = useQueryClient();
   useDocumentTitle(title);
 
@@ -104,40 +103,8 @@ export function MessagesWorkspace({
   // its queued new messages into the next view.
   useEffect(() => {
     setSelection(null);
-    setSelectedSummary(null);
     setPending([]);
   }, [resetKey]);
-
-  // The reader keeps its own selection. A message leaving the filtered list
-  // must not close the pane; only deletion or leaving the view does.
-  const displayMessages = useMemo(() => {
-    let list = messages;
-    if (unreadOnly) {
-      list = messages.filter(
-        (message) =>
-          message.unread || (selection?.id === message.id && !removeReadImmediately),
-      );
-    }
-    if (
-      unreadOnly &&
-      !removeReadImmediately &&
-      selection &&
-      selectedSummary &&
-      selectedSummary.id === selection.id &&
-      !selection.isArchive &&
-      !list.some((message) => message.id === selection.id)
-    ) {
-      list = insertMessageSorted(list, selectedSummary);
-    }
-    return list;
-  }, [messages, removeReadImmediately, selection, selectedSummary, unreadOnly]);
-
-  // Keep the retained summary in sync with flag changes made while reading.
-  useEffect(() => {
-    if (!selection) return;
-    const current = messages.find((message) => message.id === selection.id);
-    if (current && current !== selectedSummary) setSelectedSummary(current);
-  }, [messages, selectedSummary, selection]);
 
   // A background refetch may already contain queued arrivals; do not show
   // them twice once they appear in the list.
@@ -151,7 +118,6 @@ export function MessagesWorkspace({
 
   const closeSelection = useCallback(() => {
     setSelection(null);
-    setSelectedSummary(null);
     setMobilePane('list');
   }, [setMobilePane]);
 
@@ -171,6 +137,19 @@ export function MessagesWorkspace({
 
   useEffect(() => {
     if (!scope) return;
+    const unsubscribeRemoved = subscribeMailEvent<MessageEventPayload>(
+      'message.removed',
+      (payload) => {
+        if (!payload?.messageId) return;
+        if (unreadOnly) {
+          patchMessageCaches(queryClient, (row) => row.id === payload.messageId ? null : row);
+        }
+        setPending((previous) => previous.filter((message) => message.id !== payload.messageId));
+        setSelection((previous) => (previous?.id === payload.messageId ? null : previous));
+      },
+    );
+    // Unread lists retain their loaded rows until the next visit.
+    if (unreadOnly) return unsubscribeRemoved;
     let timer: number | undefined;
     let disposed = false;
 
@@ -232,14 +211,6 @@ export function MessagesWorkspace({
         scheduleRefresh();
       },
     );
-    const unsubscribeRemoved = subscribeMailEvent<MessageEventPayload>(
-      'message.removed',
-      (payload) => {
-        if (!payload?.messageId) return;
-        setPending((previous) => previous.filter((message) => message.id !== payload.messageId));
-        setSelection((previous) => (previous?.id === payload.messageId ? null : previous));
-      },
-    );
     // A reconnect can miss events beyond the replay window. Compare the first
     // page again and route whatever is missing through the same preference.
     const unsubscribeReconnect = subscribeMailEvent('stream.reconnected', () => {
@@ -261,7 +232,7 @@ export function MessagesWorkspace({
       unsubscribeRemoved();
       unsubscribeReconnect();
     };
-  }, [mergeIncoming, prependNewMessages, queryClient, scope]);
+  }, [mergeIncoming, prependNewMessages, queryClient, scope, unreadOnly]);
 
   const showPending = () => {
     if (!scope) return;
@@ -274,12 +245,11 @@ export function MessagesWorkspace({
 
   const selectMessage = useCallback(
     (id: string) => {
-      const summary = displayMessages.find((message) => message.id === id) ?? null;
+      const summary = messages.find((message) => message.id === id) ?? null;
       setSelection({ id, isArchive: summary?.isArchive === true });
-      setSelectedSummary(summary);
       setMobilePane('reader');
     },
-    [displayMessages, setMobilePane],
+    [messages, setMobilePane],
   );
 
   useEffect(() => {
@@ -297,15 +267,15 @@ export function MessagesWorkspace({
       const key = event.key.toLowerCase();
       if (key === 'j' || key === 'arrowdown') {
         event.preventDefault();
-        const index = displayMessages.findIndex((message) => message.id === selection?.id);
-        const next = displayMessages[Math.min(displayMessages.length - 1, index + 1)];
+        const index = messages.findIndex((message) => message.id === selection?.id);
+        const next = messages[Math.min(messages.length - 1, index + 1)];
         if (next) {
           selectMessage(next.id);
         }
       } else if (key === 'k' || key === 'arrowup') {
         event.preventDefault();
-        const index = displayMessages.findIndex((message) => message.id === selection?.id);
-        const previous = displayMessages[Math.max(0, (index === -1 ? 0 : index) - 1)];
+        const index = messages.findIndex((message) => message.id === selection?.id);
+        const previous = messages[Math.max(0, (index === -1 ? 0 : index) - 1)];
         if (previous) {
           selectMessage(previous.id);
         }
@@ -321,7 +291,7 @@ export function MessagesWorkspace({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [closeSelection, displayMessages, launch, selectMessage, selection?.id]);
+  }, [closeSelection, messages, launch, selectMessage, selection?.id]);
 
   return (
     <MailSplit
@@ -329,7 +299,7 @@ export function MessagesWorkspace({
       list={
         <MessageList
           title={title}
-          messages={displayMessages}
+          messages={messages}
           isLoading={query.isPending}
           isError={query.isError}
           error={query.error}

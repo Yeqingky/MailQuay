@@ -407,13 +407,25 @@ export function MessageReader({
     patchThread((summary) =>
       summary.id === message.id ? { ...summary, ...update } : summary,
     );
+    return { id: message.id, unread: message.unread, marked: message.marked };
   };
 
   const update = useMutation({
     mutationFn: (patch: { unread?: boolean; marked?: boolean }) =>
       updateMessage(activeId, patch),
     onMutate: (patch) => applyUpdate(patch),
-    onError: (error) => {
+    onError: (error, patch, previous) => {
+      // An unread list stays mounted without refetching after invalidation.
+      if (previous) {
+        patchMessageCaches(queryClient, (row) => {
+          if (row.id !== previous.id) return row;
+          return {
+            ...row,
+            unread: row.unread === patch.unread ? previous.unread : row.unread,
+            marked: row.marked === patch.marked ? previous.marked : row.marked,
+          };
+        });
+      }
       toast(t('common.updateFailed'), {
         description: messageError(error),
         variant: 'destructive',

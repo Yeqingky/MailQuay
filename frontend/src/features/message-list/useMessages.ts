@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQuery, type InfiniteData } from '@tanstack/react-query';
-import { useMemo } from 'react';
+import { useId, useMemo } from 'react';
 import {
   fetchMessage,
   fetchMessageBody,
@@ -11,6 +11,9 @@ import {
 } from './api';
 
 export function useMessageList(params: ListMessagesParams, enabled = true) {
+  const visit = useId();
+  const unread = params.view === 'unread';
+  const key = messageKeys.list(params);
   const query = useInfiniteQuery<
     MessagePage,
     Error,
@@ -18,11 +21,14 @@ export function useMessageList(params: ListMessagesParams, enabled = true) {
     readonly unknown[],
     string | undefined
   >({
-    queryKey: messageKeys.list(params),
+    queryKey: unread ? [...key, visit] : key,
     queryFn: ({ pageParam }) => fetchMessages({ ...params, cursor: pageParam }),
     initialPageParam: undefined,
     getNextPageParam: (lastPage) => lastPage.nextCursor || undefined,
-    enabled,
+    // Stop automatic refetches after the first page. Explicit pagination still
+    // uses the original cursor and flag updates can patch individual rows.
+    enabled: (query) => enabled && (!unread || query.state.data === undefined),
+    ...(unread && { gcTime: 0 }),
   });
 
   const messages = useMemo(

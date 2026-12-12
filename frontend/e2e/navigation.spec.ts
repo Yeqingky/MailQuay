@@ -58,3 +58,46 @@ test('toggles the search panel', async ({ page }) => {
   await expect(searchButton).toHaveAttribute('aria-expanded', 'false');
   await expect(page.getByRole('search', { name: 'Search mail' })).toBeHidden();
 });
+
+test('unread keeps opened messages until the next folder visit', async ({ page }) => {
+  await page.route('**/api/v1/avatars?*', (route) => route.fulfill({ status: 404 }));
+  const mail = (id: string) => ({
+    id, subject: id, accountId: 'account', mailboxId: 'inbox',
+    from: { name: id, email: 'sender@example.invalid' },
+    receivedAt: '2026-10-20T10:00:00Z', unread: true, marked: false,
+    size: 100, bodyState: 'cached', hasAttachments: false,
+  });
+  const read = new Set<string>();
+  let visits = 0;
+  await page.route('**/api/v1/messages?*', (route) => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.get('view') !== 'unread') return route.continue();
+    visits++;
+    const messages = visits === 1 ? [mail('First'), mail('Second')] : [mail('Arrival')];
+    return route.fulfill({ json: { messages } });
+  });
+  await page.route('**/api/v1/messages/*', (route) => {
+    const id = new URL(route.request().url()).pathname.split('/').at(-1)!;
+    if (route.request().method() === 'PATCH' && route.request().postDataJSON().unread === false) {
+      read.add(id);
+    }
+    return route.fulfill({ json: { ...mail(id), unread: !read.has(id) } });
+  });
+  await page.route('**/api/v1/messages/*/body', (route) => route.fulfill({ json: { text: 'Body' } }));
+  await page.goto('/unread');
+  const row = (name: string) => page.getByRole('button', { name: `Open message from ${name}` });
+  for (const name of ['First', 'Second']) {
+    await row(name).click();
+    await expect.poll(() => read.has(name)).toBe(true);
+  }
+  await expect(row('First')).toBeVisible();
+  await expect(row('Second')).toBeVisible();
+  expect(visits).toBe(1);
+  const navigation = page.getByRole('navigation', { name: 'Navigation' });
+  await navigation.getByRole('link', { name: 'All mail' }).click();
+  await navigation.getByRole('link', { name: 'Unread' }).click();
+  await expect(row('Arrival')).toBeVisible();
+  await expect(row('First')).toHaveCount(0);
+  await expect(row('Second')).toHaveCount(0);
+  expect(visits).toBe(2);
+});

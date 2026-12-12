@@ -55,19 +55,30 @@ export function MailPage() {
   const showPanel = panelOpen && view !== 'tasks';
   const searchActive = showPanel && hasScopedCriteria(applied, scope);
 
+  const unreadView = view === 'unread' || (view === 'folder' && folderRoute.unreadOnly);
   let content: ReactNode;
-  if (view === 'drafts') {
+  if (searchActive && !unreadView) {
+    content = <SearchResults scope={scope} />;
+  } else if (view === 'drafts') {
     content = <DraftsPage />;
   } else if (view === 'tasks') {
     content = <TaskCenterPage />;
   } else if (view === 'archive') {
     content = <ArchivePage />;
   } else if (view === 'folder') {
-    content = <FolderPage folderRoute={folderRoute} />;
+    content = (
+      <FolderPage
+        key={`${folderRoute.accountId}:${folderRoute.mailboxId}:${folderRoute.unreadOnly}`}
+        folderRoute={folderRoute}
+        search={searchActive ? scope : undefined}
+      />
+    );
   } else if (view === 'sent' || view === 'trash') {
     content = <MultiMailboxPage view={view} />;
   } else if (view === 'all' || view === 'unread' || view === 'marked') {
-    content = <GlobalViewPage view={view} />;
+    content = (
+      <GlobalViewPage key={view} view={view} search={searchActive ? scope : undefined} />
+    );
   } else {
     content = (
       <EmptyState
@@ -98,7 +109,7 @@ export function MailPage() {
         ) : null}
       </AnimatePresence>
       <div className="flex min-h-0 flex-1 flex-col">
-        {searchActive ? <SearchResults scope={scope} /> : content}
+        {content}
       </div>
     </div>
   );
@@ -122,7 +133,7 @@ const GLOBAL_MATCHERS = {
   marked: (message: MessageSummary) => message.marked,
 } as const;
 
-function GlobalViewPage({ view }: { view: 'all' | 'unread' | 'marked' }) {
+function GlobalViewPage({ view, search }: { view: 'all' | 'unread' | 'marked'; search?: SearchScope }) {
   const { t } = useTranslation();
   const params = useMemo<ListMessagesParams>(() => ({ view, limit: 50 }), [view]);
   const scope = useMemo(
@@ -130,6 +141,7 @@ function GlobalViewPage({ view }: { view: 'all' | 'unread' | 'marked' }) {
     [params, view],
   );
   const query = useMessageList(params);
+  if (search) return <SearchResults scope={search} />;
   return (
     <MessagesWorkspace
       title={t(GLOBAL_VIEW_KEYS[view].title)}
@@ -154,7 +166,9 @@ function GlobalViewPage({ view }: { view: 'all' | 'unread' | 'marked' }) {
 
 function FolderPage({
   folderRoute,
+  search,
 }: {
+  search?: SearchScope;
   folderRoute: { accountId: string; mailboxId: string; unreadOnly: boolean };
 }) {
   const { t } = useTranslation();
@@ -202,6 +216,7 @@ function FolderPage({
     : t('mail.folderTitle');
   const readOnly = mailbox?.role === 'sent';
 
+  if (search) return <SearchResults scope={search} />;
   if (!folderRoute.mailboxId) {
     return (
       <EmptyState

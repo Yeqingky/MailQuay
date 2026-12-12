@@ -130,7 +130,7 @@ export function MailSettingsPage() {
 
   const saveListBehavior = useMutation({
     mutationFn: (
-      patch: Pick<SettingsUpdate, 'removeReadImmediately' | 'prependNewMessages'>,
+      patch: Pick<SettingsUpdate, 'prependNewMessages'>,
     ) => updateSettings(patch),
     onSuccess: (updated) => {
       queryClient.setQueryData(settingsKeys.detail, updated);
