@@ -7,11 +7,13 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"os"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/Yeqingky/MailQuay/internal/account"
 	"github.com/Yeqingky/MailQuay/internal/crypto"
@@ -132,4 +134,34 @@ func TestClaimDueOutboxClaimsOnePerAccount(t *testing.T) {
 	if len(again) != 0 {
 		t.Fatalf("claimed %d rows while leases were active, want 0", len(again))
 	}
+	// Race a specific claim for the second row against the dispatcher taking the first.
+	var last uuid.UUID
+	if err := st.Pool().QueryRow(ctx, `SELECT id FROM outbox WHERE draft_id=$1`, drafts[1].ID).Scan(&last); err != nil {
+		t.Fatal(err)
+	}
+	for range 24 {
+		if _, err := st.Pool().Exec(ctx, `UPDATE outbox SET status='pending',lease_until=NULL WHERE account_id=$1`, acct.ID); err != nil {
+			t.Fatal(err)
+		}
+		start := make(chan struct{})
+		done := make(chan error, 1)
+		go func() {
+			<-start
+			_, err := st.ClaimSpecificOutbox(ctx, sqlcgen.ClaimSpecificOutboxParams{ID: last, LeaseUntil: &lease})
+			done <- err
+		}()
+		close(start)
+		batch, err := st.ClaimDueOutbox(ctx, sqlcgen.ClaimDueOutboxParams{LeaseUntil: &lease, Limit: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		specificErr := <-done
+		if specificErr != nil && !errors.Is(specificErr, pgx.ErrNoRows) {
+			t.Fatal(specificErr)
+		}
+		if (specificErr == nil) == (len(batch) != 0) {
+			t.Fatalf("expected exactly one claim, specific=%v batch=%d", specificErr, len(batch))
+		}
+	}
+
 }

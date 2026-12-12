@@ -31,7 +31,7 @@ WHERE id IN (
             AND (first.status = 'pending' OR (first.status = 'scheduled' AND first.scheduled_at <= now()) OR
                  (first.status = 'sending' AND first.lease_until < now()))
             AND first.next_attempt_at <= now()
-          ORDER BY COALESCE(first.scheduled_at, first.next_attempt_at), first.created_at
+          ORDER BY COALESCE(first.scheduled_at, first.next_attempt_at), first.created_at, first.id
           LIMIT 1
       )
     ORDER BY COALESCE(o.scheduled_at, o.next_attempt_at)
@@ -77,3 +77,6 @@ RETURNING *;
 
 -- name: DeleteOutboxByDraft :exec
 DELETE FROM outbox WHERE draft_id = $1 AND status IN ('scheduled', 'pending', 'failed', 'cancelled');
+
+-- name: LockOutboxClaims :exec
+SELECT pg_advisory_xact_lock(hashtext('mailquay.outbox.claim'));
