@@ -97,7 +97,6 @@ flowchart LR
 - [架构](docs/architecture.md): 系统设计, 同步模型, 实时传输, 安全, 部署.
 - [项目结构](docs/project-structure.md): 仓库布局, 模块职责, 数据模型, API 面.
 - [开发文档](docs/development.md): 本地启动, 环境变量, 数据库迁移, 测试, Git 工作流.
-- [待确认问题](docs/questions/README.md): 按编号排列, 等待逐个回答.
 - [AGENTS.md](AGENTS.md): 面向编码代理和贡献者的仓库规则.
 
 ## 许可证

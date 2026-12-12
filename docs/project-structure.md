@@ -79,8 +79,7 @@ MailQuay/
 ├── docs/
 │   ├── architecture.md
 │   ├── project-structure.md
-│   ├── development.md
-│   └── questions/                   # 待确认问题, 按编号分隔
+│   └── development.md
 ├── test/
 │   ├── integration/                 # PostgreSQL, IMAP/POP3/SMTP 测试夹具
 │   └── e2e/resetdb/                 # 重建 e2e 测试库

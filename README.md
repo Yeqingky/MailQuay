@@ -97,7 +97,6 @@ The browser only talks to the backend HTTP API. The backend owns IMAP, POP3, and
 - [Architecture](docs/architecture.md): system design, synchronization model, realtime transport, security, deployment.
 - [Project structure](docs/project-structure.md): repository layout, module responsibilities, data model, API surface.
 - [Development](docs/development.md): local setup, environment variables, migrations, testing, Git workflow.
-- [Open questions](docs/questions/README.md): numbered decisions that still need an answer.
 - [AGENTS.md](AGENTS.md): repository rules for coding agents and contributors.
 
 ## License
