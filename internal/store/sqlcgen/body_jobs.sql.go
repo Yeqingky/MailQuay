@@ -44,9 +44,19 @@ func (q *Queries) ClaimBody(ctx context.Context, arg ClaimBodyParams) (BodyJob, 
 	return i, err
 }
 
+const deleteAccountBodyJobs = `-- name: DeleteAccountBodyJobs :exec
+DELETE FROM body_jobs WHERE account_id=$1
+`
+
+func (q *Queries) DeleteAccountBodyJobs(ctx context.Context, accountID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteAccountBodyJobs, accountID)
+	return err
+}
+
 const enqueueBodies = `-- name: EnqueueBodies :exec
 INSERT INTO body_jobs(message_id,account_id)
-SELECT id,account_id FROM messages WHERE id=ANY($1::uuid[]) AND (body_state='missing' OR local_flag)
+SELECT m.id,m.account_id FROM messages m JOIN accounts a ON a.id=m.account_id
+WHERE m.id=ANY($1::uuid[]) AND (m.body_state='missing' OR m.local_flag) AND a.deleted_at IS NULL
 ON CONFLICT DO NOTHING
 `
 

@@ -549,6 +549,39 @@ func TestHTTPAuthAndAccountFlow(t *testing.T) {
 	}
 	resp.Body.Close()
 	assertDetail("patch", patched)
+	if _, err := conn.Exec(ctx, `UPDATE messages SET local_flag=true WHERE id=$1`, messageID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, `INSERT INTO body_jobs(message_id,account_id) VALUES($1,$2)`, messageID, account["id"]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, `INSERT INTO messages(id,account_id,mailbox_id,dedupe_key,received_at) VALUES(gen_random_uuid(),$1,$2,'discard',now())`, account["id"], mailboxID); err != nil {
+		t.Fatal(err)
+	}
+	resp = sendJSON(t, client, http.MethodDelete, base+"/accounts/"+account["id"].(string), nil, csrf)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatal(resp.StatusCode)
+	}
+	deadline, stop := context.WithTimeout(ctx, 3*time.Second)
+	defer stop()
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		var retained, remaining, jobs int
+		if err := conn.QueryRow(deadline, `SELECT count(*) FILTER(WHERE id=$1 AND preserved_at IS NOT NULL),count(*),(SELECT count(*) FROM body_jobs WHERE account_id=$2) FROM messages WHERE account_id=$2`, messageID, account["id"]).Scan(&retained, &remaining, &jobs); err != nil {
+			t.Fatal(err)
+		}
+		if retained == 1 && remaining == 1 && jobs == 0 {
+			break
+		}
+		select {
+		case <-deadline.Done():
+			t.Fatalf("after deletion retained=%d remaining=%d jobs=%d", retained, remaining, jobs)
+		case <-tick.C:
+		}
+	}
+
 }
 
 func mustKey(t *testing.T) string {

@@ -171,21 +171,21 @@ func (q *Queries) CountUnreadInMailbox(ctx context.Context, mailboxID uuid.UUID)
 	return count, err
 }
 
+const deleteCleanupMessages = `-- name: DeleteCleanupMessages :exec
+DELETE FROM messages WHERE id=ANY($1::uuid[]) AND preserved_at IS NULL
+`
+
+func (q *Queries) DeleteCleanupMessages(ctx context.Context, ids []uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteCleanupMessages, ids)
+	return err
+}
+
 const deleteMessage = `-- name: DeleteMessage :exec
 DELETE FROM messages WHERE id = $1
 `
 
 func (q *Queries) DeleteMessage(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, deleteMessage, id)
-	return err
-}
-
-const deleteMessagesByAccountExceptPreserved = `-- name: DeleteMessagesByAccountExceptPreserved :exec
-DELETE FROM messages WHERE account_id = $1 AND preserved_at IS NULL
-`
-
-func (q *Queries) DeleteMessagesByAccountExceptPreserved(ctx context.Context, accountID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, deleteMessagesByAccountExceptPreserved, accountID)
 	return err
 }
 
@@ -1479,52 +1479,24 @@ func (q *Queries) ListMessagesByRole(ctx context.Context, arg ListMessagesByRole
 }
 
 const listMessagesForCleanup = `-- name: ListMessagesForCleanup :many
-SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at, body_sha256 FROM messages WHERE account_id = $1 AND preserved_at IS NULL
+SELECT id,local_flag FROM messages WHERE account_id = $1 AND preserved_at IS NULL ORDER BY id FOR UPDATE
 `
 
-func (q *Queries) ListMessagesForCleanup(ctx context.Context, accountID uuid.UUID) ([]Message, error) {
+type ListMessagesForCleanupRow struct {
+	ID        uuid.UUID `json:"id"`
+	LocalFlag bool      `json:"local_flag"`
+}
+
+func (q *Queries) ListMessagesForCleanup(ctx context.Context, accountID uuid.UUID) ([]ListMessagesForCleanupRow, error) {
 	rows, err := q.db.Query(ctx, listMessagesForCleanup, accountID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Message
+	var items []ListMessagesForCleanupRow
 	for rows.Next() {
-		var i Message
-		if err := rows.Scan(
-			&i.ID,
-			&i.AccountID,
-			&i.MailboxID,
-			&i.Uid,
-			&i.Pop3Uidl,
-			&i.Modseq,
-			&i.MessageIDHeader,
-			&i.ProviderMsgID,
-			&i.DedupeKey,
-			&i.InReplyTo,
-			&i.ReferencesList,
-			&i.ThreadID,
-			&i.Subject,
-			&i.FromAddr,
-			&i.ToAddrs,
-			&i.CcAddrs,
-			&i.BccAddrs,
-			&i.SentAt,
-			&i.ReceivedAt,
-			&i.Size,
-			&i.Flags,
-			&i.Keywords,
-			&i.LocalFlag,
-			&i.PreservedAt,
-			&i.Snippet,
-			&i.HasAttachments,
-			&i.RawSha256,
-			&i.BodyState,
-			&i.AttachmentsState,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.BodySha256,
-		); err != nil {
+		var i ListMessagesForCleanupRow
+		if err := rows.Scan(&i.ID, &i.LocalFlag); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

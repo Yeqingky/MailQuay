@@ -117,11 +117,16 @@ func (s *Server) RetryTask(w http.ResponseWriter, r *http.Request, id openapiUUI
 		w.WriteHeader(http.StatusAccepted)
 		return
 	case "account_purge":
-		if task.AccountID != nil {
-			if _, err := s.accounts.Get(r.Context(), *task.AccountID); err == nil {
-				_ = s.accounts.Delete(r.Context(), *task.AccountID)
-			}
+		if task.AccountID == nil || s.accounts.OnDeleted == nil {
+			s.error(w, r, http.StatusConflict, "not_retryable", "Cleanup unavailable.")
+			return
 		}
+		acct, err := s.store.GetAccount(r.Context(), *task.AccountID)
+		if err != nil || acct.DeletedAt == nil {
+			s.error(w, r, http.StatusConflict, "not_retryable", "Cleanup unavailable.")
+			return
+		}
+		s.accounts.OnDeleted(r.Context(), acct.ID)
 	case "search_index":
 		if s.reindex == nil {
 			s.error(w, r, http.StatusServiceUnavailable, "search_unavailable", "The search index is not available.")

@@ -141,11 +141,11 @@ DELETE FROM messages WHERE id = $1;
 -- name: DeleteMessagesByMailbox :exec
 DELETE FROM messages WHERE mailbox_id = $1;
 
--- name: DeleteMessagesByAccountExceptPreserved :exec
-DELETE FROM messages WHERE account_id = $1 AND preserved_at IS NULL;
+-- name: DeleteCleanupMessages :exec
+DELETE FROM messages WHERE id=ANY(sqlc.arg(ids)::uuid[]) AND preserved_at IS NULL;
 
 -- name: ListMessagesForCleanup :many
-SELECT * FROM messages WHERE account_id = $1 AND preserved_at IS NULL;
+SELECT id,local_flag FROM messages WHERE account_id = $1 AND preserved_at IS NULL ORDER BY id FOR UPDATE;
 
 -- name: CountUnread :one
 SELECT count(*) FROM messages m JOIN mailboxes mb ON mb.id = m.mailbox_id

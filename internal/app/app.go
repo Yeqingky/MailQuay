@@ -59,6 +59,7 @@ type App struct {
 	server    *http.Server
 	indexer   *Indexer
 	closeOnce sync.Once
+	purges    sync.WaitGroup
 }
 
 // New assembles all dependencies.
@@ -185,11 +186,6 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		hub.Publish("mailbox.updated", map[string]any{"accountId": accountID.String()})
 	}
 	accounts.OnScope = func(ctx context.Context, accountID uuid.UUID) { syncSvc.ReconcileScope(ctx, accountID) }
-	accounts.OnDeleted = func(ctx context.Context, accountID uuid.UUID) {
-		syncSvc.ForgetAccount(accountID)
-		composeSvc.ForgetAccount(accountID)
-		go purgeAccount(ctx, st, index, hub, settingsSvc, accountID, logger)
-	}
 	messages.AttachmentLimit = settingsSvc.MaxAttachmentBytes
 	messages.OnArchive = func(ctx context.Context, entry sqlcgen.LocalArchive) error {
 		return indexer.IndexArchive(ctx, entry)
@@ -214,6 +210,16 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		cfg: cfg, logger: logger, store: st, blobs: blobs, index: index, hub: hub,
 		settings: settingsSvc, push: pushSvc, sync: syncSvc, compose: composeSvc, messages: messages,
 		accounts: accounts, sessions: sessions, server: httpServer, indexer: indexer,
+	}
+	accounts.OnDeleted = func(_ context.Context, accountID uuid.UUID) {
+		syncSvc.ForgetAccount(accountID)
+		composeSvc.ForgetAccount(accountID)
+		// Request cancellation must not interrupt a committed account removal.
+		app.purges.Go(func() {
+			purgeCtx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+			defer cancel()
+			purgeAccount(purgeCtx, st, hub, settingsSvc, accountID, logger)
+		})
 	}
 	return app, nil
 }
@@ -307,6 +313,7 @@ func (a *App) cleanupLoop(ctx context.Context) {
 func (a *App) Close() {
 	a.closeOnce.Do(func() {
 		a.sync.Stop()
+		a.purges.Wait()
 		a.compose.Close()
 		a.sessions.Close()
 		if a.index != nil {
@@ -323,51 +330,61 @@ func (a *App) Reindex(ctx context.Context, all bool, since time.Time, mailboxID 
 	return a.indexer.Rebuild(ctx, all, since, mailboxID)
 }
 
-func purgeAccount(ctx context.Context, st *store.Store, index *search.Index, hub *events.Hub,
+func purgeAccount(ctx context.Context, st *store.Store, hub *events.Hub,
 	settingsSvc *settings.Service, accountID uuid.UUID, logger *slog.Logger) {
-	taskID := uuid.MustParse(platform.NewID())
 	now := time.Now().UTC()
-	_, err := st.UpsertTask(ctx, sqlcgen.UpsertTaskParams{
-		ID: taskID, Type: "account_purge", AccountID: &accountID, Status: "running",
+	task, err := st.UpsertTask(ctx, sqlcgen.UpsertTaskParams{
+		ID: uuid.MustParse(platform.NewID()), Type: "account_purge", AccountID: &accountID, Status: "running",
 		Unit: "messages", Message: "cleaning account", StartedAt: &now,
 	})
 	if err != nil {
 		logger.Warn("start purge task", "account", accountID, "error", err)
-	}
-	preserve := settingsSvc.PreserveMarked(ctx)
-	rows, err := st.ListMessagesForCleanup(ctx, accountID)
-	if err != nil {
-		logger.Warn("list messages for cleanup", "account", accountID, "error", err)
 		return
 	}
-	done := int32(0)
-	for _, msg := range rows {
-		if preserve && msg.LocalFlag {
-			_ = st.SetMessagePreservedAt(ctx, sqlcgen.SetMessagePreservedAtParams{ID: msg.ID, PreservedAt: &now})
-			done++
-			continue
+	preserve := settingsSvc.PreserveMarked(ctx)
+	err = st.WithTx(ctx, func(q *sqlcgen.Queries) error {
+		rows, err := q.ListMessagesForCleanup(ctx, accountID)
+		if err != nil {
+			return err
 		}
-		if _, err := st.EnqueueSearchJob(ctx, sqlcgen.EnqueueSearchJobParams{
-			ID: uuid.MustParse(platform.NewID()), MessageID: msg.ID, Op: "delete",
-		}); err == nil {
-			_ = index.Delete(ctx, []string{msg.ID.String()})
+		remove := make([]uuid.UUID, 0, len(rows))
+		for _, msg := range rows {
+			if preserve && msg.LocalFlag {
+				if err := q.SetMessagePreservedAt(ctx, sqlcgen.SetMessagePreservedAtParams{ID: msg.ID, PreservedAt: &now}); err != nil {
+					return err
+				}
+				continue
+			}
+			remove = append(remove, msg.ID)
+			if _, err := q.EnqueueSearchJob(ctx, sqlcgen.EnqueueSearchJobParams{ID: uuid.MustParse(platform.NewID()), MessageID: msg.ID, Op: "delete"}); err != nil {
+				return err
+			}
 		}
-		_ = st.DeleteMessage(ctx, msg.ID)
-		done++
-		if done%50 == 0 {
-			_ = st.UpdateTaskProgress(ctx, sqlcgen.UpdateTaskProgressParams{ID: taskID, Done: done, Total: int32(len(rows)), Message: "cleaning account"})
+		if err := q.DeleteCleanupMessages(ctx, remove); err != nil {
+			return err
 		}
+		if err := q.DeleteAccountBodyJobs(ctx, accountID); err != nil {
+			return err
+		}
+		if err := q.DeletePendingOpsByAccount(ctx, accountID); err != nil {
+			return err
+		}
+		if !preserve {
+			if err := q.HardDeleteAccount(ctx, accountID); err != nil {
+				return err
+			}
+		}
+		return q.CompleteTask(ctx, task.ID)
+	})
+	if err != nil {
+		logger.Warn("purge account", "account", accountID, "error", err)
+		_ = st.FailTask(ctx, sqlcgen.FailTaskParams{ID: task.ID, Error: "Account cleanup failed."})
+		hub.Publish("task.updated", map[string]any{"taskId": task.ID.String(), "type": "account_purge", "status": "failed"})
+		return
 	}
-	if preserve {
-		// Folders stay for preserved messages; stop syncing and clear transient ops.
-		_ = st.DeletePendingOpsByAccount(ctx, accountID)
-	} else {
-		_ = st.DeleteMailboxesByAccount(ctx, accountID)
-		_ = st.HardDeleteAccount(ctx, accountID)
-	}
-	_ = st.CompleteTask(ctx, taskID)
-	hub.Publish("task.updated", map[string]any{"taskId": taskID.String(), "type": "account_purge", "status": "completed"})
-	hub.Publish("task.removed", map[string]any{"taskId": taskID.String()})
+	hub.Publish("task.updated", map[string]any{"taskId": task.ID.String(), "type": "account_purge", "status": "completed"})
+	hub.Publish("task.removed", map[string]any{"taskId": task.ID.String()})
+	hub.Publish("mailbox.updated", map[string]any{"accountId": accountID.String()})
 }
 
 // Handler exposes the HTTP handler for integration tests and embedding.
