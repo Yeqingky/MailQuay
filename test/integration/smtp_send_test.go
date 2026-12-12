@@ -3,7 +3,6 @@
 package integration
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -15,6 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Yeqingky/MailQuay/internal/imapclient"
+	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapserver"
+	"github.com/emersion/go-imap/v2/imapserver/imapmemserver"
 	"github.com/emersion/go-sasl"
 	"github.com/emersion/go-smtp"
 	"github.com/google/uuid"
@@ -31,7 +34,6 @@ import (
 	"github.com/Yeqingky/MailQuay/internal/settings"
 	"github.com/Yeqingky/MailQuay/internal/storage"
 	"github.com/Yeqingky/MailQuay/internal/store"
-	"github.com/Yeqingky/MailQuay/internal/store/sqlcgen"
 )
 
 type sinkBackend struct {
@@ -236,27 +238,87 @@ func TestOutboxSendsSMTPAndMarksDraft(t *testing.T) {
 		case <-poll.C:
 		}
 	}
-	sink.mu.Lock()
-	defer sink.mu.Unlock()
-	if sink.connections != 1 {
-		t.Fatalf("SMTP connections = %d, want 1 reused connection", sink.connections)
-	}
-	if len(sink.raw) != 2 {
-		t.Fatalf("captured %d messages", len(sink.raw))
-	}
-	raw := string(sink.raw[0])
-	for _, want := range []string{
-		"Subject: Integration subject", "hello from test", "bob@example.com", "note.txt",
-		"YXR0YWNobWVudCBwYXlsb2Fk", "\"Alice Sender\" <alice@example.com>", "Reply-To: reply@example.com",
-	} {
-		if !strings.Contains(raw, want) {
-			t.Errorf("raw message missing %q", want)
+	stop()
+	<-done
+	func() {
+		sink.mu.Lock()
+		defer sink.mu.Unlock()
+		if sink.connections != 1 {
+			t.Fatalf("SMTP connections = %d, want 1 reused connection", sink.connections)
 		}
-	}
-	if len(sink.to[0]) != 2 {
-		t.Errorf("recipients = %v", sink.to[0])
-	}
-	_ = sqlcgen.Outbox{}
-	_ = bytes.MinRead
-	var _ = uuid.Nil
+		if len(sink.raw) != 2 {
+			t.Fatalf("captured %d messages", len(sink.raw))
+		}
+		raw := string(sink.raw[0])
+		for _, want := range []string{
+			"Subject: Integration subject", "hello from test", "bob@example.com", "note.txt",
+			"YXR0YWNobWVudCBwYXlsb2Fk", "\"Alice Sender\" <alice@example.com>", "Reply-To: reply@example.com",
+		} {
+			if !strings.Contains(raw, want) {
+				t.Errorf("raw message missing %q", want)
+			}
+		}
+		if len(sink.to[0]) != 2 {
+			t.Errorf("recipients = %v", sink.to[0])
+		}
+	}()
+	t.Run("sent copy", func(t *testing.T) {
+		mem := imapmemserver.New()
+		user := imapmemserver.NewUser("alice", "secret")
+		if err := user.Create("Sent", nil); err != nil {
+			t.Fatal(err)
+		}
+		mem.AddUser(user)
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		server := imapserver.New(&imapserver.Options{InsecureAuth: true, NewSession: func(*imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
+			return mem.NewSession(), nil, nil
+		}, Caps: imap.CapSet{imap.CapIMAP4rev1: {}, imap.CapIMAP4rev2: {}}})
+		go func() { _ = server.Serve(listener) }()
+		defer server.Close()
+		addr := listener.Addr().String()
+		client, err := imapclient.Dial(ctx, imapclient.Config{Address: addr, Security: "none", Username: "alice", Password: "secret", Timeout: time.Second * 5})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+		copyAcct, err := accounts.Create(ctx, account.Input{Name: "Copy", Email: "copy@example.com", Username: "alice", Password: "secret", AuthType: "password", ReceiveProtocol: "imap", IMAPAddr: addr, IMAPSecurity: "none", SMTPAddr: ln.Addr().String(), SMTPSecurity: "none", SyncEnabled: true, InitialSyncRange: "all", DownloadScope: "headers", SentCopyMode: "auto"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := mailbox.NewService(st).EnsureMailbox(ctx, copyAcct.ID, "sent", "Sent", "Sent", false); err != nil {
+			t.Fatal(err)
+		}
+		for i := 1; i <= 2; i++ {
+			d, err := composer.Create(ctx, compose.DraftInput{AccountID: copyAcct.ID, To: []string{"bob@example.com"}, Subject: "copy", BodyText: "copy"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			item, err := composer.Send(ctx, compose.SendInput{DraftID: d.ID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if i == 2 {
+				if _, err := client.Append(ctx, "Sent", nil, time.Now(), []byte("Message-ID: "+item.MessageIDHeader+"\r\nSubject: copy\r\n\r\ncopy")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := composer.SendNow(ctx, item.ID); err != nil {
+				t.Fatal(err)
+			}
+			result, err := st.GetOutbox(ctx, item.ID)
+			if err != nil || result.Status != "sent" {
+				t.Fatalf("sent copy: %v %s", err, result.LastError)
+			}
+			if _, err := client.Select(ctx, "Sent"); err != nil {
+				t.Fatal(err)
+			}
+			uids, err := client.UIDSearchAll(ctx)
+			if err != nil || len(uids) != i {
+				t.Fatalf("got %d copies, want %d (%v)", len(uids), i, err)
+			}
+		}
+	})
 }

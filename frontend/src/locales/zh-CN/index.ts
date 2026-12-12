@@ -594,7 +594,7 @@ const zhCN = {
       full_with_attachments: '完整邮件和附件',
     },
     sentCopyModes: {
-      auto: '服务商自动复制',
+      auto: '自动判断并补存缺失副本',
       append: '通过 IMAP APPEND',
       none: '不复制',
     },

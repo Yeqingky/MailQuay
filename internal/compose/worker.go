@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/mail"
 	"strings"
 	"sync"
@@ -167,7 +168,7 @@ func (s *Service) sendOne(ctx context.Context, outbox sqlcgen.Outbox) {
 		s.logger.Error("persist SMTP acceptance", "outbox", outbox.ID, "error", err)
 		return
 	}
-	if err := s.storeSentCopy(finishCtx, acct, draft, raw); err != nil {
+	if err := s.storeSentCopy(finishCtx, acct, draft, outbox.MessageIDHeader, raw); err != nil {
 		s.finish(finishCtx, outbox, "copy_failed", err.Error())
 		return
 	}
@@ -187,7 +188,7 @@ func (s *Service) advanceSubmission(ctx context.Context, row sqlcgen.Outbox, pha
 
 func (s *Service) reconcileSubmission(ctx context.Context, row sqlcgen.Outbox) {
 	acct, err := s.accounts.Get(ctx, row.AccountID)
-	if err == nil && row.Submission == "accepted" && acct.ReceiveProtocol == "imap" && acct.SentCopyMode != "append" {
+	if err == nil && row.Submission == "accepted" && acct.ReceiveProtocol == "imap" && !needsSentCopy(acct) {
 		s.finish(ctx, row, "sent", "")
 		return
 	}
@@ -355,20 +356,40 @@ func (s *Service) readAttachment(sha string) ([]byte, error) {
 	return data, nil
 }
 
-func (s *Service) storeSentCopy(ctx context.Context, acct sqlcgen.Account, draft sqlcgen.Draft, raw []byte) error {
-	if acct.ReceiveProtocol == "imap" {
-		switch acct.SentCopyMode {
-		case "append":
-			if err := s.appendToSent(ctx, acct, draft, raw); err != nil {
-				return err
-			}
-		}
-		return nil
+// Match the submission endpoint, including custom domains hosted by a
+// provider. Explicit per-account settings take precedence over heuristics.
+func needsSentCopy(acct sqlcgen.Account) bool {
+	switch acct.SentCopyMode {
+	case "none":
+		return false
+	case "append":
+		return true
 	}
-	return s.storeLocalSent(ctx, acct, draft, raw)
+	host, _, _ := net.SplitHostPort(deref(acct.SmtpAddr))
+	switch strings.TrimSuffix(strings.ToLower(host), ".") {
+	case "smtp.qq.com", "smtp.163.com", "smtp.126.com", "smtp.yeah.net", "smtp.gmail.com", "smtp.googlemail.com", "smtp.office365.com", "smtp-mail.outlook.com":
+		return false
+	}
+	return true
 }
 
-func (s *Service) appendToSent(ctx context.Context, acct sqlcgen.Account, draft sqlcgen.Draft, raw []byte) error {
+func (s *Service) storeSentCopy(ctx context.Context, acct sqlcgen.Account, draft sqlcgen.Draft, messageID string, raw []byte) error {
+	if acct.ReceiveProtocol != "imap" {
+		return s.storeLocalSent(ctx, acct, draft, messageID, raw)
+	}
+	if !needsSentCopy(acct) {
+		return nil
+	}
+	if acct.SentCopyMode == "auto" {
+		// Give server-side filing a chance to finish before acquiring an IMAP connection.
+		timer := time.NewTimer(2 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
 	creds, err := s.accounts.Credentials(ctx, acct)
 	if err != nil {
 		return err
@@ -378,6 +399,13 @@ func (s *Service) appendToSent(ctx context.Context, acct sqlcgen.Account, draft 
 		return fmt.Errorf("sent mailbox not found: %w", err)
 	}
 	return s.sessions.DoMutation(ctx, acct.ID, false, s.imapDialer(acct, creds), func(ctx context.Context, client *imapclient.Client) error {
+		if _, err := client.Select(ctx, sent.Path); err != nil {
+			return err
+		}
+		exists, err := client.HasMessageID(ctx, messageID)
+		if err != nil || exists {
+			return err
+		}
 		if _, err := client.Append(ctx, sent.Path, []string{"\\Seen"}, time.Now().UTC(), raw); err != nil {
 			return err
 		}
@@ -385,7 +413,7 @@ func (s *Service) appendToSent(ctx context.Context, acct sqlcgen.Account, draft 
 	})
 }
 
-func (s *Service) storeLocalSent(ctx context.Context, acct sqlcgen.Account, draft sqlcgen.Draft, raw []byte) error {
+func (s *Service) storeLocalSent(ctx context.Context, acct sqlcgen.Account, draft sqlcgen.Draft, headerID string, raw []byte) error {
 	sent, err := s.store.GetMailboxByRole(ctx, sqlcgen.GetMailboxByRoleParams{AccountID: acct.ID, Role: "sent"})
 	if err != nil {
 		created, err := s.store.UpsertMailbox(ctx, sqlcgen.UpsertMailboxParams{
@@ -410,7 +438,7 @@ func (s *Service) storeLocalSent(ctx context.Context, acct sqlcgen.Account, draf
 	sender := senderAddress(acct)
 	fromJSON, _ := json.Marshal(map[string]string{"name": sender.Name, "email": sender.Address})
 	received := time.Now().UTC()
-	headerID := makeMessageID(acct.Email)
+
 	dedupe := message.DedupeKey("", headerID, sha, sent.ID.String(), nil)
 	msg := sqlcgen.InsertMessageParams{
 		ID: uuid.MustParse(platform.NewID()), AccountID: acct.ID, MailboxID: sent.ID,

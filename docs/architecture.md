@@ -345,7 +345,7 @@ sequenceDiagram
 - 用户取消发送只把 outbox 标记为 `cancelled`, 草稿继续保留.
 - 附件从 blob 流式读取, 不整体载入内存.
 - 默认要求 TLS. `none` 只允许显式配置, 并在界面标注风险.
-- 成功响应 `250` 后, 按账号的 `sent_copy_mode` 处理副本: `auto` 交给服务商自动复制, `append` 由后端 `APPEND` 到服务器 Sent, `none` 不写副本; POP3 账号只写本地 Sent.
+- 成功响应 `250` 后, 按账号的 `sent_copy_mode` 处理副本: `auto` 对已知自动保存的 SMTP 主机 (含 smtp.qq.com、smtp.163.com) 交给服务商, 其他主机等待 2 秒后在 Sent 按 Message-ID 查询, 缺失才 `APPEND`. `append` 立即查重后补存, `none` 不写副本; POP3 账号只写本地 Sent.
 - SMTP 已接受但 Sent 副本写入失败时, 草稿标记 `copy_failed`, outbox 标记 `copy_failed`, 在任务中心提示用户手动重试副本; 不重新发送邮件.
 - 重试采用指数退避, 次数由设置 `send_retry_limit` 控制, 默认 3 次. 认证失败, 收件人拒绝等永久错误直接进入 `failed`, 草稿保持可编辑, 由任务中心展示原因.
 - 发件任务按空闲位置领取, 租约 6 分钟, 用 attempts 隔离过期 worker. DATA 结束前持久化 submission=uncertain, SMTP 接受后写入 accepted, 两次均续租. 租约过期时仅 ready 自动重发. 结果不明时按 Message-ID 检查 Sent, 无法确认则标为 failed 并提示人工核对. 已确认接收的邮件只核对副本, 缺少所需副本时标为 copy_failed.
@@ -393,7 +393,7 @@ sequenceDiagram
 - 虚拟视图展示代表副本的优先级: Inbox, 自定义文件夹, Junk; 只影响展示, 不删除其他副本.
 - 仅头部模式且没有 Message-ID 时, 先用 `mailbox_id + uid` 占位; 正文拉取后再升级为稳定去重键.
 - 不同步 IMAP `\All`; 服务商提供的 All Mail 不进入其他, 用本地并集构建全部. 服务商把标签映射为文件夹时, 这些文件夹出现在其他, 虚拟视图负责去重.
-- Sent 只拉取, 不回写标志, 移动和删除. 全局 `sent_sync_mode=pull|off`, 默认 `pull`. 发送副本由 `sent_copy_mode=auto|append|none` 控制: 服务商自动复制时用 `auto`, 通用 IMAP 用 `append`.
+- Sent 只拉取, 不回写标志, 移动和删除. 全局 `sent_sync_mode=pull|off`, 默认 `pull`. 发送副本由 `sent_copy_mode=auto|append|none` 控制: 默认 `auto`, 可按账号覆盖. 检查失败进入 copy_failed. 若服务端延迟保存或重写 Message-ID, 可选择 none 交由服务商保存.
 - 发件队列只对应 outbox, 不是 IMAP 文件夹; 排队, 发送中和失败的记录以发送任务出现在任务中心, 失败可重试.
 - 草稿默认存在 PostgreSQL; 本地自动保存使用 2 秒防抖, 最长 10 秒, 前端只提交发生变化的草稿.
 - `draft_sync_mode=local|pull|mirror`, 默认 `pull`:

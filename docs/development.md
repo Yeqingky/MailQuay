@@ -445,8 +445,8 @@ docker compose -f docker-compose-dev.yml up -d --build
 | POP3 删除后服务器仍有邮件 | 默认只删本地; 确认已开启服务器删除, 且会话执行了 `QUIT` |
 | 同一邮箱出现两套邮件 | 检查是否同时添加了 IMAP 和 POP3 账号, 两者数据不会自动合并 |
 | 发信用了错误 SMTP | 发信使用发件账号自己的 SMTP; 检查账号 `smtp_addr` 和认证信息, 以及服务商是否允许该 From 地址 |
-| 已发送出现重复 | 检查 `sent_copy_mode`; 服务商已自动复制时不要再用 `append` |
-| 草稿在其他客户端看不到 | 预期行为; 草稿只存在 MailQuay, 不镜像服务器 Drafts |
+| 已发送出现重复 | 检查 `sent_copy_mode`; 服务商已自动复制且仍重复时选择 `none` |
+| 草稿在其他客户端看不到 | 默认 pull 仅拉取, 在发送与草稿设置中选择 mirror 可启用 IMAP 草稿推送 |
 | 全部视图出现重复邮件 | 检查去重键是否使用账号加 Message-ID, 以及是否错误同步了服务商 All Mail |
 | POP3 新邮件延迟 | 轮询模式, 检查设置页的 POP3 轮询间隔; POP3 没有 IDLE |
 | 顶栏刷新没有新邮件 | 确认请求命中 `POST /sync` 或 `POST /mailboxes/{id}/sync`, 服务端同步队列是否已启动, SSE 是否收到 `task.updated` |

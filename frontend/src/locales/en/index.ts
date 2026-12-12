@@ -597,7 +597,7 @@ const en = {
       full_with_attachments: 'Full message with attachments',
     },
     sentCopyModes: {
-      auto: 'Provider copies automatically',
+      auto: 'Automatic (save missing copies)',
       append: 'Append with IMAP',
       none: 'Do not copy',
     },
