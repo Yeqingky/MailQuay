@@ -558,6 +558,11 @@ func TestHTTPAuthAndAccountFlow(t *testing.T) {
 	if _, err := conn.Exec(ctx, `INSERT INTO messages(id,account_id,mailbox_id,dedupe_key,received_at) VALUES(gen_random_uuid(),$1,$2,'discard',now())`, account["id"], mailboxID); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := conn.Exec(ctx, `WITH box AS (INSERT INTO mailboxes(id,account_id,path,name) VALUES(gen_random_uuid(),$1,'Other','Other') RETURNING id)
+	    INSERT INTO messages(id,account_id,mailbox_id,dedupe_key,received_at,local_flag)
+	    SELECT gen_random_uuid(),m.account_id,box.id,m.dedupe_key,now(),true FROM messages m,box WHERE m.id=$2`, account["id"], messageID); err != nil {
+		t.Fatal(err)
+	}
 	resp = sendJSON(t, client, http.MethodDelete, base+"/accounts/"+account["id"].(string), nil, csrf)
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusAccepted {
@@ -569,10 +574,10 @@ func TestHTTPAuthAndAccountFlow(t *testing.T) {
 	defer tick.Stop()
 	for {
 		var retained, remaining, jobs int
-		if err := conn.QueryRow(deadline, `SELECT count(*) FILTER(WHERE id=$1 AND preserved_at IS NOT NULL),count(*),(SELECT count(*) FROM body_jobs WHERE account_id=$2) FROM messages WHERE account_id=$2`, messageID, account["id"]).Scan(&retained, &remaining, &jobs); err != nil {
+		if err := conn.QueryRow(deadline, `SELECT count(*) FILTER(WHERE preserved_at IS NOT NULL AND dedupe_key=(SELECT dedupe_key FROM messages WHERE id=$1)),count(*),(SELECT count(*) FROM body_jobs WHERE account_id=$2) FROM messages WHERE account_id=$2`, messageID, account["id"]).Scan(&retained, &remaining, &jobs); err != nil {
 			t.Fatal(err)
 		}
-		if retained == 1 && remaining == 1 && jobs == 0 {
+		if retained == 2 && remaining == 2 && jobs == 0 {
 			break
 		}
 		select {
@@ -580,6 +585,15 @@ func TestHTTPAuthAndAccountFlow(t *testing.T) {
 			t.Fatalf("after deletion retained=%d remaining=%d jobs=%d", retained, remaining, jobs)
 		case <-tick.C:
 		}
+	}
+	resp = sendJSON(t, client, http.MethodDelete, base+"/messages/"+messageID, nil, csrf)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatal(resp.StatusCode)
+	}
+	var left int
+	if err := conn.QueryRow(ctx, `SELECT count(*) FROM messages WHERE account_id=$1`, account["id"]).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("preserved copies after confirmed deletion=%d err=%v", left, err)
 	}
 
 }

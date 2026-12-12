@@ -395,7 +395,7 @@ func (s *Service) Delete(ctx context.Context, id uuid.UUID) error {
 		return err
 	}
 	if msg.PreservedAt != nil {
-		return s.DeleteLocal(ctx, msg)
+		return s.deleteLocal(ctx, msg, true)
 	}
 	acct, err := s.store.GetAccount(ctx, msg.AccountID)
 	if err != nil {
@@ -466,16 +466,39 @@ func (s *Service) PermanentlyDelete(ctx context.Context, msg sqlcgen.Message, ac
 
 // DeleteLocal removes the row and queues a search deletion.
 func (s *Service) DeleteLocal(ctx context.Context, msg sqlcgen.Message) error {
+	return s.deleteLocal(ctx, msg, false)
+}
+
+func (s *Service) deleteLocal(ctx context.Context, msg sqlcgen.Message, allPreserved bool) error {
+	removed := []sqlcgen.Message{msg}
 	if err := s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
-		if err := q.DeleteMessage(ctx, msg.ID); err != nil {
-			return err
+		if allPreserved {
+			copies, err := q.GetMessagesByDedupe(ctx, sqlcgen.GetMessagesByDedupeParams{AccountID: msg.AccountID, DedupeKey: msg.DedupeKey})
+			if err != nil {
+				return err
+			}
+			removed = nil
+			for _, copy := range copies {
+				if copy.PreservedAt != nil {
+					removed = append(removed, copy)
+				}
+			}
 		}
-		_, err := q.EnqueueSearchJob(ctx, sqlcgen.EnqueueSearchJobParams{ID: uuid.MustParse(platform.NewID()), MessageID: msg.ID, Op: "delete"})
-		return err
+		for _, row := range removed {
+			if err := q.DeleteMessage(ctx, row.ID); err != nil {
+				return err
+			}
+			if _, err := q.EnqueueSearchJob(ctx, sqlcgen.EnqueueSearchJobParams{ID: uuid.MustParse(platform.NewID()), MessageID: row.ID, Op: "delete"}); err != nil {
+				return err
+			}
+		}
+		return nil
 	}); err != nil {
 		return fmt.Errorf("delete local message: %w", err)
 	}
-	s.hub.Publish("message.removed", map[string]any{"messageId": msg.ID.String(), "mailboxId": msg.MailboxID.String()})
+	for _, row := range removed {
+		s.hub.Publish("message.removed", map[string]any{"messageId": row.ID.String(), "mailboxId": row.MailboxID.String()})
+	}
 	return nil
 }
 
