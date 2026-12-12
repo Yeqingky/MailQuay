@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -371,8 +372,8 @@ func TestHTTPAuthAndAccountFlow(t *testing.T) {
 		}
 		resp.Body.Close()
 	}
-	if upload.read >= 8<<20 {
-		t.Fatalf("server consumed %d bytes of a rejected 64 MiB upload", upload.read)
+	if read := upload.read.Load(); read >= 8<<20 {
+		t.Fatalf("server consumed %d bytes of a rejected 64 MiB upload", read)
 	}
 	resp = sendJSON(t, client, http.MethodPost, base+"/accounts", map[string]any{
 		"name": "Test", "email": "api@example.com", "username": "api", "authType": "password",
@@ -598,7 +599,7 @@ func expireCookie(t *testing.T, jar http.CookieJar, serverURL, name string) {
 const uploadBoundary = "mailquaytestboundary"
 
 type bigMultipartBody struct {
-	read   int64
+	read   atomic.Int64
 	prefix []byte
 	data   int64
 	suffix []byte
@@ -620,7 +621,7 @@ func (b *bigMultipartBody) Read(p []byte) (int, error) {
 	if b.stage == 0 {
 		n := copy(p, b.prefix)
 		b.prefix = b.prefix[n:]
-		b.read += int64(n)
+		b.read.Add(int64(n))
 		if len(b.prefix) == 0 {
 			b.stage = 1
 		}
@@ -635,7 +636,7 @@ func (b *bigMultipartBody) Read(p []byte) (int, error) {
 			}
 			clear(p)
 			b.data -= int64(len(p))
-			b.read += int64(len(p))
+			b.read.Add(int64(len(p)))
 			return len(p), nil
 		}
 	}
@@ -644,6 +645,6 @@ func (b *bigMultipartBody) Read(p []byte) (int, error) {
 	}
 	n := copy(p, b.suffix)
 	b.suffix = b.suffix[n:]
-	b.read += int64(n)
+	b.read.Add(int64(n))
 	return n, nil
 }
