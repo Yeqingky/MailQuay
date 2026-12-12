@@ -213,6 +213,11 @@ type PendingOp struct {
 	UpdatedAt     time.Time       `json:"updated_at"`
 }
 
+type Pop3DeletedUidl struct {
+	AccountID uuid.UUID `json:"account_id"`
+	Uidl      string    `json:"uidl"`
+}
+
 type PushSubscription struct {
 	ID        uuid.UUID `json:"id"`
 	Endpoint  string    `json:"endpoint"`

@@ -62,14 +62,21 @@ func (s *Service) syncPOP3(ctx context.Context, acct sqlcgen.Account, creds acco
 	if err != nil {
 		return fmt.Errorf("pop3 uidl: %w", err)
 	}
-	knownRows, err := s.store.ListPOP3Messages(ctx, inbox.ID)
+	knownRows, err := s.store.ListPOP3Messages(ctx, acct.ID)
 	if err != nil {
 		return err
 	}
-	known := make(map[string]uuid.UUID, len(knownRows))
+	deleted, err := s.store.ListPOP3Deletions(ctx, acct.ID)
+	if err != nil {
+		return err
+	}
+	known := make(map[string]bool, len(knownRows)+len(deleted))
+	for _, uidl := range deleted {
+		known[uidl] = true
+	}
 	for _, row := range knownRows {
 		if row.Pop3Uidl != nil {
-			known[*row.Pop3Uidl] = row.ID
+			known[*row.Pop3Uidl] = true
 		}
 	}
 	if err := s.startTask(ctx, "mailbox_sync", &acct.ID, 0, int32(len(infos)), "polling POP3"); err != nil {
@@ -89,7 +96,7 @@ func (s *Service) syncPOP3(ctx context.Context, acct sqlcgen.Account, creds acco
 	processed := int32(0)
 	for _, info := range infos {
 		seen[info.UIDL] = struct{}{}
-		if _, exists := known[info.UIDL]; exists {
+		if known[info.UIDL] {
 			processed++
 			continue
 		}
@@ -105,16 +112,30 @@ func (s *Service) syncPOP3(ctx context.Context, acct sqlcgen.Account, creds acco
 		processed++
 		s.updateTask(ctx, "mailbox_sync", &acct.ID, processed, int32(len(infos)), "polling POP3")
 	}
-	for uidl, id := range known {
-		if _, remains := seen[uidl]; remains {
+	var forgotten []string
+	for _, uidl := range deleted {
+		if _, exists := seen[uidl]; !exists {
+			forgotten = append(forgotten, uidl)
+		}
+	}
+	if len(forgotten) > 0 {
+		if err := s.store.ForgetPOP3Deletions(ctx, sqlcgen.ForgetPOP3DeletionsParams{AccountID: acct.ID, Uidls: forgotten}); err != nil {
+			return err
+		}
+	}
+	for _, row := range knownRows {
+		if row.MailboxID != inbox.ID || row.Pop3Uidl == nil {
 			continue
 		}
-		msg, err := s.store.GetMessage(ctx, id)
-		if err != nil || msg.LocalFlag || msg.PreservedAt != nil {
+		if _, remains := seen[*row.Pop3Uidl]; remains {
+			continue
+		}
+		msg, err := s.store.GetMessage(ctx, row.ID)
+		if err != nil || msg.MailboxID != inbox.ID || msg.LocalFlag || msg.PreservedAt != nil {
 			continue
 		}
 		if err := s.messages.DeleteLocal(ctx, msg); err != nil {
-			s.logger.Debug("remove vanished pop3 message", "message", id, "error", err)
+			s.logger.Debug("remove vanished pop3 message", "message", row.ID, "error", err)
 		}
 	}
 	now := time.Now().UTC()

@@ -482,6 +482,7 @@ frontend/
 | `threads` | `id`, `account_id`, `subject_norm`, `last_message_at`, `message_count` | 账号内会话归并结果; 按引用链重建 |
 | `drafts` | `id`, `account_id`, `in_reply_to`, `headers`, `body_text`, `body_html`, `attachments`, `revision`, `content_hash`, `origin`, `remote_uid`, `remote_uidvalidity`, `sync_state`, `conflict_of`, `status`, `sent_message_id`, `last_error`, `updated_at` | `status` 为 `editing`, `sending`, `failed`, `copy_failed`, `sent`; `sent` 后只移出草稿列表, 不删除行 |
 | `outbox` | `id`, `account_id`, `draft_id`, `message_id_header`, `status`, `scheduled_at`, `attempts`, `next_attempt_at`, `lease_until`, `last_error`, `sent_at` | `scheduled`, `pending`, `sending`, `sent`, `failed`, `copy_failed`, `cancelled`; `scheduled_at` 为 UTC |
+| `pop3_deleted_uidls` | `account_id`, `uidl` | 本地永久删除后仍在服务端的 UIDL，按账号去重，服务端移除后清理 |
 | `pending_ops` | `id`, `account_id`, `mailbox_id`, `message_id`, `uid`, `kind`, `payload`, `status`, `attempts`, `next_attempt_at`, `last_error` | IMAP 写操作队列, `kind` 为 `flags`, `move`, `delete`, `append`; POP3 只用 `pop3_delete` |
 | `search_jobs` | `id`, `message_id`, `op`, `status`, `attempts`, `next_attempt_at`, `lease_until`, `last_error`, `created_at` | Bleve 索引任务; `op` 为 `index` 或 `delete`, `status` 为 `pending`, `processing`, `done`, `failed` |
 | `tasks` | `id`, `type`, `account_id`, `status`, `done`, `total`, `unit`, `message`, `error`, `started_at`, `updated_at`, `completed_at`, `dismissed_at` | 用户可见后台任务; `type` 包含 `scope_reconcile`; `status` 为 `pending`, `running`, `completed`, `failed`, `cancelled` |

@@ -531,6 +531,20 @@ func (q *Queries) FindMovedMessageByHeader(ctx context.Context, arg FindMovedMes
 	return i, err
 }
 
+const forgetPOP3Deletions = `-- name: ForgetPOP3Deletions :exec
+DELETE FROM pop3_deleted_uidls WHERE account_id=$1 AND uidl=ANY($2::text[])
+`
+
+type ForgetPOP3DeletionsParams struct {
+	AccountID uuid.UUID `json:"account_id"`
+	Uidls     []string  `json:"uidls"`
+}
+
+func (q *Queries) ForgetPOP3Deletions(ctx context.Context, arg ForgetPOP3DeletionsParams) error {
+	_, err := q.db.Exec(ctx, forgetPOP3Deletions, arg.AccountID, arg.Uidls)
+	return err
+}
+
 const getMessage = `-- name: GetMessage :one
 SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at, body_sha256 FROM messages WHERE id = $1
 `
@@ -1567,17 +1581,42 @@ func (q *Queries) ListMessagesOlderThan(ctx context.Context, arg ListMessagesOld
 	return items, nil
 }
 
+const listPOP3Deletions = `-- name: ListPOP3Deletions :many
+SELECT uidl FROM pop3_deleted_uidls WHERE account_id=$1
+`
+
+func (q *Queries) ListPOP3Deletions(ctx context.Context, accountID uuid.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, listPOP3Deletions, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var uidl string
+		if err := rows.Scan(&uidl); err != nil {
+			return nil, err
+		}
+		items = append(items, uidl)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPOP3Messages = `-- name: ListPOP3Messages :many
-SELECT id, pop3_uidl FROM messages WHERE mailbox_id = $1 AND pop3_uidl IS NOT NULL
+SELECT id, mailbox_id, pop3_uidl FROM messages WHERE account_id = $1 AND pop3_uidl IS NOT NULL
 `
 
 type ListPOP3MessagesRow struct {
-	ID       uuid.UUID `json:"id"`
-	Pop3Uidl *string   `json:"pop3_uidl"`
+	ID        uuid.UUID `json:"id"`
+	MailboxID uuid.UUID `json:"mailbox_id"`
+	Pop3Uidl  *string   `json:"pop3_uidl"`
 }
 
-func (q *Queries) ListPOP3Messages(ctx context.Context, mailboxID uuid.UUID) ([]ListPOP3MessagesRow, error) {
-	rows, err := q.db.Query(ctx, listPOP3Messages, mailboxID)
+func (q *Queries) ListPOP3Messages(ctx context.Context, accountID uuid.UUID) ([]ListPOP3MessagesRow, error) {
+	rows, err := q.db.Query(ctx, listPOP3Messages, accountID)
 	if err != nil {
 		return nil, err
 	}
@@ -1585,7 +1624,7 @@ func (q *Queries) ListPOP3Messages(ctx context.Context, mailboxID uuid.UUID) ([]
 	var items []ListPOP3MessagesRow
 	for rows.Next() {
 		var i ListPOP3MessagesRow
-		if err := rows.Scan(&i.ID, &i.Pop3Uidl); err != nil {
+		if err := rows.Scan(&i.ID, &i.MailboxID, &i.Pop3Uidl); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -2004,6 +2043,20 @@ func (q *Queries) RecentMailboxUIDs(ctx context.Context, mailboxID uuid.UUID) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+const rememberPOP3Deletion = `-- name: RememberPOP3Deletion :exec
+INSERT INTO pop3_deleted_uidls (account_id,uidl) VALUES ($1,$2) ON CONFLICT DO NOTHING
+`
+
+type RememberPOP3DeletionParams struct {
+	AccountID uuid.UUID `json:"account_id"`
+	Uidl      string    `json:"uidl"`
+}
+
+func (q *Queries) RememberPOP3Deletion(ctx context.Context, arg RememberPOP3DeletionParams) error {
+	_, err := q.db.Exec(ctx, rememberPOP3Deletion, arg.AccountID, arg.Uidl)
+	return err
 }
 
 const setMessageBodyState = `-- name: SetMessageBodyState :exec

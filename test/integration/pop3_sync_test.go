@@ -268,6 +268,18 @@ func TestPOP3InitialSync(t *testing.T) {
 		t.Fatalf("after second POP3 sync count = %d", count)
 	}
 
+	// The server retains a local-only deletion across subsequent polls.
+	for _, stage := range []string{"trash", "permanent"} {
+		if err := messages.Delete(ctx, rows[0].ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := syncer.SyncNow(ctx, acct.ID); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := st.CountMessagesInMailbox(ctx, inbox.ID); err != nil || n != 1 {
+			t.Fatalf("inbox after %s delete and poll=%d err=%v", stage, n, err)
+		}
+	}
 	if _, err := st.Pool().Exec(ctx, `UPDATE accounts SET pop3_delete_on_server=true`); err != nil {
 		t.Fatal(err)
 	}

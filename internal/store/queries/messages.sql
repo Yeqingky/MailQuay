@@ -277,7 +277,16 @@ WHERE m.uid IS NULL
   );
 
 -- name: ListPOP3Messages :many
-SELECT id, pop3_uidl FROM messages WHERE mailbox_id = $1 AND pop3_uidl IS NOT NULL;
+SELECT id, mailbox_id, pop3_uidl FROM messages WHERE account_id = $1 AND pop3_uidl IS NOT NULL;
+
+-- name: RememberPOP3Deletion :exec
+INSERT INTO pop3_deleted_uidls (account_id,uidl) VALUES ($1,$2) ON CONFLICT DO NOTHING;
+
+-- name: ListPOP3Deletions :many
+SELECT uidl FROM pop3_deleted_uidls WHERE account_id=$1;
+
+-- name: ForgetPOP3Deletions :exec
+DELETE FROM pop3_deleted_uidls WHERE account_id=$1 AND uidl=ANY(sqlc.arg(uidls)::text[]);
 
 -- name: ClearMessageBodyCache :exec
 UPDATE messages SET raw_sha256 = '', body_sha256 = '', body_state = 'missing', attachments_state = 'missing', updated_at = now()

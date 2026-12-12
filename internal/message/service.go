@@ -476,7 +476,10 @@ func (s *Service) PermanentlyDelete(ctx context.Context, msg sqlcgen.Message, ac
 				return err
 			}
 		}
-		if acct.ReceiveProtocol == "pop3" {
+		if acct.ReceiveProtocol == "pop3" && row.Pop3Uidl != nil {
+			if err := q.RememberPOP3Deletion(ctx, sqlcgen.RememberPOP3DeletionParams{AccountID: acct.ID, Uidl: *row.Pop3Uidl}); err != nil {
+				return err
+			}
 			if err := queuePOP3Delete(ctx, q, acct, row, nil); err != nil {
 				return err
 			}
