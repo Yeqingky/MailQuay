@@ -34,7 +34,7 @@ func (s *Service) PushDrafts(ctx context.Context) {
 }
 
 func (s *Service) pushDraft(ctx context.Context, draft sqlcgen.Draft) error {
-	if draft.Status == "sent" || draft.SyncState == "conflict" {
+	if s.settings.Current().DraftSyncMode != "mirror" || draft.Status != "editing" || draft.SyncState != "local" {
 		return nil
 	}
 	acct, err := s.accounts.Get(ctx, draft.AccountID)
@@ -67,35 +67,38 @@ func (s *Service) pushDraft(ctx context.Context, draft sqlcgen.Draft) error {
 	if err != nil {
 		return err
 	}
-	var uid uint32
 	err = s.sessions.DoMutation(ctx, acct.ID, false, s.imapDialer(acct, creds), func(ctx context.Context, client *imapclient.Client) error {
+		latest, err := s.store.GetDraft(ctx, draft.ID)
+		if err != nil {
+			return err
+		}
+		if latest.Status != "editing" || latest.SyncState != "local" || latest.Revision != draft.Revision || s.settings.Current().DraftSyncMode != "mirror" {
+			return nil
+		}
+		selected, err := client.Select(ctx, draftsBox.Path)
+		if err != nil {
+			return err
+		}
+		validity := int64(selected.UIDValidity)
 		appended, err := client.Append(ctx, draftsBox.Path, []string{"\\Draft"}, time.Now().UTC(), raw)
 		if err != nil {
 			return fmt.Errorf("append draft: %w", err)
 		}
-		uid = appended
-		if draft.RemoteUid != nil {
-			if _, err := client.Select(ctx, draftsBox.Path); err == nil {
-				old := uint32(*draft.RemoteUid)
-				if err := client.StoreFlags(ctx, old, []string{"\\Deleted"}, true); err == nil {
-					_ = client.Expunge(ctx, []uint32{old})
-				}
-			}
+		uid := appended
+		var remoteUID *int64
+		if uid != 0 {
+			v := int64(uid)
+			remoteUID = &v
+		}
+		if err := s.store.SetDraftRemote(ctx, sqlcgen.SetDraftRemoteParams{ID: draft.ID, RemoteUid: remoteUID, RemoteUidvalidity: &validity, SyncState: "pushed", Revision: draft.Revision}); err != nil {
+			return err
+		}
+		if draft.RemoteUid != nil && *draft.RemoteUid > 0 && draft.RemoteUidvalidity != nil && *draft.RemoteUidvalidity == validity && uid != 0 && int64(uid) != *draft.RemoteUid {
+			return client.Expunge(ctx, []uint32{uint32(*draft.RemoteUid)})
 		}
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-	var uidValidity *int64
-	if draftsBox.Uidvalidity != nil {
-		uidValidity = draftsBox.Uidvalidity
-	}
-	remoteUID := int64(uid)
-	_ = s.store.SetDraftRemote(ctx, sqlcgen.SetDraftRemoteParams{
-		ID: draft.ID, RemoteUid: &remoteUID, RemoteUidvalidity: uidValidity, SyncState: "pushed",
-	})
-	return nil
+	return err
 }
 
 func messageDomain(email string) string {

@@ -17,7 +17,7 @@ LIMIT sqlc.arg(page_limit);
 -- name: UpdateDraft :one
 UPDATE drafts SET in_reply_to = $2,
     headers = $3, body_text = $4, body_html = $5, attachments = $6,
-    revision = revision + 1, content_hash = $7, status = 'editing', sync_state = 'local', last_error = '', updated_at = now()
+    revision = revision + 1, content_hash = $7, status = 'editing', sync_state = CASE WHEN content_hash=$7 AND sync_state='pushed' THEN 'pushed' ELSE 'local' END, last_error = '', updated_at = now()
 WHERE id = $1 AND revision = $8
 RETURNING *;
 
@@ -31,7 +31,7 @@ UPDATE drafts SET status = $2, last_error = $3, updated_at = now() WHERE id = $1
 UPDATE drafts SET status = 'sent', sent_message_id = $2, updated_at = now() WHERE id = $1;
 
 -- name: SetDraftRemote :exec
-UPDATE drafts SET remote_uid = $2, remote_uidvalidity = $3, sync_state = $4, updated_at = now() WHERE id = $1;
+UPDATE drafts SET remote_uid = $2, remote_uidvalidity = $3, sync_state = CASE WHEN revision=$5 THEN $4 ELSE sync_state END, updated_at = now() WHERE id = $1;
 
 -- name: SetDraftSyncState :exec
 UPDATE drafts SET sync_state = $2, updated_at = now() WHERE id = $1;

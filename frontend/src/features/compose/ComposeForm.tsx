@@ -47,6 +47,7 @@ import {
   createDraft,
   draftKeys,
   fetchDraft,
+  syncDraft,
   uploadAttachment,
   type Draft,
   type DraftInput,
@@ -468,8 +469,12 @@ export function ComposeForm({
     closeRequestedRef.current = true;
     setClosing(true);
     try {
-      if (sender) await saver.flush();
-    } catch {
+      if (sender) {
+        const saved = await saver.flush();
+        if (saved && settingsQuery.data?.draftSyncMode === 'mirror') await syncDraft(saved.id);
+      }
+    } catch (error) {
+      toast(t('common.error'), { description: message(error), variant: 'destructive' });
       closeRequestedRef.current = false;
       setClosing(false);
       return;

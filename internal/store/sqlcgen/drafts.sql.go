@@ -217,7 +217,7 @@ func (q *Queries) ListDraftsToPush(ctx context.Context, updatedAt time.Time) ([]
 }
 
 const setDraftRemote = `-- name: SetDraftRemote :exec
-UPDATE drafts SET remote_uid = $2, remote_uidvalidity = $3, sync_state = $4, updated_at = now() WHERE id = $1
+UPDATE drafts SET remote_uid = $2, remote_uidvalidity = $3, sync_state = CASE WHEN revision=$5 THEN $4 ELSE sync_state END, updated_at = now() WHERE id = $1
 `
 
 type SetDraftRemoteParams struct {
@@ -225,6 +225,7 @@ type SetDraftRemoteParams struct {
 	RemoteUid         *int64    `json:"remote_uid"`
 	RemoteUidvalidity *int64    `json:"remote_uidvalidity"`
 	SyncState         string    `json:"sync_state"`
+	Revision          int32     `json:"revision"`
 }
 
 func (q *Queries) SetDraftRemote(ctx context.Context, arg SetDraftRemoteParams) error {
@@ -233,6 +234,7 @@ func (q *Queries) SetDraftRemote(ctx context.Context, arg SetDraftRemoteParams) 
 		arg.RemoteUid,
 		arg.RemoteUidvalidity,
 		arg.SyncState,
+		arg.Revision,
 	)
 	return err
 }
@@ -283,7 +285,7 @@ func (q *Queries) SetDraftSyncState(ctx context.Context, arg SetDraftSyncStatePa
 const updateDraft = `-- name: UpdateDraft :one
 UPDATE drafts SET in_reply_to = $2,
     headers = $3, body_text = $4, body_html = $5, attachments = $6,
-    revision = revision + 1, content_hash = $7, status = 'editing', sync_state = 'local', last_error = '', updated_at = now()
+    revision = revision + 1, content_hash = $7, status = 'editing', sync_state = CASE WHEN content_hash=$7 AND sync_state='pushed' THEN 'pushed' ELSE 'local' END, last_error = '', updated_at = now()
 WHERE id = $1 AND revision = $8
 RETURNING id, account_id, in_reply_to, headers, body_text, body_html, attachments, revision, content_hash, origin, remote_uid, remote_uidvalidity, sync_state, conflict_of, status, sent_message_id, last_error, created_at, updated_at
 `

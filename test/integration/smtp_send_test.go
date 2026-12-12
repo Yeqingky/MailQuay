@@ -169,6 +169,9 @@ func TestOutboxSendsSMTPAndMarksDraft(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := composer.SyncDraft(ctx, draft.ID); err != nil {
+		t.Fatalf("pull mode attempted a remote write: %v", err)
+	}
 	out, err := composer.Send(ctx, compose.SendInput{DraftID: draft.ID})
 	if err != nil {
 		t.Fatal(err)
