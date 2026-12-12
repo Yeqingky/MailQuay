@@ -43,6 +43,7 @@ type Service struct {
 	pacer     *netpace.Pacer
 	sessions  *mailsession.Pool
 
+	fetches  sync.Map // fetchKey -> *fetchResult
 	fetchLim *limiter
 	syncLim  *limiter
 

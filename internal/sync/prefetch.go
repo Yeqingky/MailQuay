@@ -31,7 +31,7 @@ func (s *Service) bodyWorker(ctx context.Context) {
 	var cursor uuid.UUID
 	for ctx.Err() == nil {
 		limit := s.settings.CurrentSnapshot().Effective.FetchConcurrency
-		s.fetchLim.setLimit(limit)
+
 		for active < limit && ctx.Err() == nil {
 			busy := make([]uuid.UUID, 0, len(running))
 			for id, n := range running {
@@ -119,10 +119,6 @@ func (s *Service) prefetch(ctx context.Context, job sqlcgen.BodyJob) error {
 	if !s.shouldPrefetch(acct, msg) || acct.DeletedAt != nil {
 		return nil
 	}
-	if !s.fetchLim.acquire(ctx) {
-		return ctx.Err()
-	}
-	defer s.fetchLim.release()
 	_, err = s.Body(ctx, msg, acct.DownloadScope == "full_with_attachments" && msg.AttachmentsState != "cached")
 	if err != nil {
 		return err

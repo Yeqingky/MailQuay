@@ -33,12 +33,6 @@ func (s *Service) Body(ctx context.Context, msg sqlcgen.Message, force bool) (me
 	if err != nil {
 		return message.Body{}, err
 	}
-	if acct.DownloadScope == "headers" {
-		return s.presentBody(ctx, msg, raw, true)
-	}
-	if err := s.cacheRaw(ctx, acct, msg, raw); err != nil {
-		s.logger.Warn("cache message body", "message", msg.ID, "error", err)
-	}
 	return s.presentBody(ctx, msg, raw, true)
 }
 
@@ -51,14 +45,7 @@ func (s *Service) Raw(ctx context.Context, msg sqlcgen.Message) ([]byte, error) 
 	if err != nil {
 		return nil, fmt.Errorf("load account: %w", err)
 	}
-	raw, err := s.fetchRaw(ctx, acct, msg)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.cacheRaw(ctx, acct, msg, raw); err != nil {
-		s.logger.Debug("cache raw", "message", msg.ID, "error", err)
-	}
-	return raw, nil
+	return s.fetchRaw(ctx, acct, msg)
 }
 
 // AttachmentBytes returns decoded attachment content, fetching on demand.
@@ -179,7 +166,67 @@ func (s *Service) cacheRaw(ctx context.Context, acct sqlcgen.Account, msg sqlcge
 // Interactive reads skip it so opening a message stays immediate.
 const bodyFetchInterval = 200 * time.Millisecond
 
+type fetchKey struct {
+	id      uuid.UUID
+	mailbox uuid.UUID
+	uid     int64
+	scope   string
+}
+
+type fetchResult struct {
+	done chan struct{}
+	raw  []byte
+	err  error
+}
+
 func (s *Service) fetchRaw(ctx context.Context, acct sqlcgen.Account, msg sqlcgen.Message) ([]byte, error) {
+	key := fetchKey{id: msg.ID, mailbox: msg.MailboxID, scope: acct.DownloadScope}
+	if msg.Uid != nil {
+		key.uid = *msg.Uid
+	}
+	for ctx.Err() == nil {
+		result := &fetchResult{done: make(chan struct{})}
+		value, loaded := s.fetches.LoadOrStore(key, result)
+		if !loaded {
+			result.raw, result.err = s.download(ctx, acct, msg)
+			s.fetches.Delete(key)
+			close(result.done)
+			return result.raw, result.err
+		}
+		other := value.(*fetchResult)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-other.done:
+			// A cancelled first reader must not cancel another reader's request.
+			if errors.Is(other.err, context.Canceled) || errors.Is(other.err, context.DeadlineExceeded) {
+				continue
+			}
+			return other.raw, other.err
+		}
+	}
+	return nil, ctx.Err()
+}
+
+func (s *Service) download(ctx context.Context, acct sqlcgen.Account, msg sqlcgen.Message) ([]byte, error) {
+	if acct.ReceiveProtocol == "imap" && !netpace.IsInteractive(ctx) && !sleepCtx(ctx, bodyFetchInterval) {
+		return nil, ctx.Err()
+	}
+	s.fetchLim.setLimit(s.settings.CurrentSnapshot().Effective.FetchConcurrency)
+	if !s.fetchLim.acquire(ctx) {
+		return nil, ctx.Err()
+	}
+	defer s.fetchLim.release()
+	raw, err := s.downloadRaw(ctx, acct, msg)
+	if err == nil && (acct.DownloadScope != "headers" || msg.LocalFlag || msg.PreservedAt != nil) {
+		if cacheErr := s.cacheRaw(ctx, acct, msg, raw); cacheErr != nil {
+			s.logger.Warn("cache message body", "message", msg.ID, "error", cacheErr)
+		}
+	}
+	return raw, err
+}
+
+func (s *Service) downloadRaw(ctx context.Context, acct sqlcgen.Account, msg sqlcgen.Message) ([]byte, error) {
 	creds, err := s.accounts.Credentials(ctx, acct)
 	if err != nil {
 		return nil, err
@@ -196,11 +243,12 @@ func (s *Service) fetchRaw(ctx context.Context, acct sqlcgen.Account, msg sqlcge
 		}
 		var raw []byte
 		err := s.sessions.Do(fetchCtx, acct.ID, netpace.IsInteractive(ctx), s.imapDialer(acct, creds), func(ctx context.Context, client *imapclient.Client) error {
-			if !netpace.IsInteractive(ctx) && !sleepCtx(ctx, bodyFetchInterval) {
-				return ctx.Err()
-			}
-			if _, err := client.Select(ctx, mb.Path); err != nil {
+			selected, err := client.Select(ctx, mb.Path)
+			if err != nil {
 				return fmt.Errorf("select mailbox: %w", err)
+			}
+			if mb.Uidvalidity != nil && uint32(*mb.Uidvalidity) != selected.UIDValidity {
+				return errors.New("mailbox UIDVALIDITY changed")
 			}
 			data, err := client.FetchRaw(ctx, uint32(*msg.Uid))
 			if err != nil {
