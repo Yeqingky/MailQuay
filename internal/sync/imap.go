@@ -91,10 +91,7 @@ func (s *Service) syncIMAP(ctx context.Context, client *imapclient.Client, acct 
 	if _, err := s.mailboxes.UpsertFromFolders(ctx, acct.ID, folders); err != nil {
 		return err
 	}
-	snap, err := s.settings.Get(ctx)
-	if err != nil {
-		return err
-	}
+	snap := s.settings.CurrentSnapshot()
 	mailboxes, err := s.mailboxes.List(ctx, acct.ID)
 	if err != nil {
 		return err

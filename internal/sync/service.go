@@ -516,10 +516,7 @@ func (s *Service) runAccountQueue(ctx context.Context, accountID uuid.UUID) {
 		s.mu.Unlock()
 
 		if !blocked {
-			if snap, err := s.settings.Get(ctx); err == nil {
-				s.syncLim.setLimit(snap.Effective.SyncConcurrency)
-				s.fetchLim.setLimit(snap.Effective.FetchConcurrency)
-			}
+			s.syncLim.setLimit(s.settings.CurrentSnapshot().Effective.SyncConcurrency)
 			if s.syncLim.acquire(ctx) {
 				err := s.runSyncRequest(ctx, req)
 				s.syncLim.release()
@@ -866,9 +863,7 @@ func (s *Service) bodyWorker(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case req := <-s.bodyCh:
-			if snap, err := s.settings.Get(ctx); err == nil {
-				s.fetchLim.setLimit(snap.Effective.FetchConcurrency)
-			}
+			s.fetchLim.setLimit(s.settings.CurrentSnapshot().Effective.FetchConcurrency)
 			if !s.fetchLim.acquire(ctx) {
 				return
 			}
