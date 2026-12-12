@@ -177,12 +177,14 @@ function FolderPage({
   const mailbox = tree.data?.accounts
     .flatMap((entry) => [...entry.folders, ...entry.other])
     .find((folder) => folder.id === folderRoute.mailboxId);
+  const syncMailboxId =
+    mailbox && !mailbox.localOnly && mailbox.syncMode !== 'off' && mailbox.role !== 'drafts'
+      ? mailbox.id
+      : undefined;
   useEffect(() => {
-    if (!mailbox || mailbox.localOnly || mailbox.syncMode === 'off' || mailbox.role === 'drafts') {
-      return;
-    }
+    if (!syncMailboxId) return;
     let active = true;
-    void requestMailboxSync(mailbox.id).catch((error: unknown) => {
+    void requestMailboxSync(syncMailboxId).catch((error: unknown) => {
       if (!active) return;
       toast(t('common.updateFailed'), {
         description: message(error),
@@ -192,7 +194,7 @@ function FolderPage({
     return () => {
       active = false;
     };
-  }, [mailbox?.id, mailbox?.localOnly, mailbox?.role, mailbox?.syncMode, message, t]);
+  }, [syncMailboxId, message, t]);
   const params = useMemo<ListMessagesParams>(
     () => ({
       view: folderRoute.unreadOnly ? 'unread' : 'mailbox',
