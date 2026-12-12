@@ -255,7 +255,7 @@ IDLE 连接:
 - `full_with_attachments` 预取附件, 单个附件仍受 25 MiB 上限约束.
 - IMAP 预取任务和信封同事务写入 `body_jobs`, 以邮件 ID 去重, 按账号轮转领取. 任务超时 2 分钟, 进程中断后 3 分钟租约到期可重新领取, 失败按指数退避重试. 每账号并发 2; 正文提取成功后写入文本缓存和 blob.
 - 阅读器从邮件详情获取 CID 图片附件元数据; 详情列表为空时回退正文响应, 已读/标记更新返回空附件列表时保留已有非空附件, 确保切换邮件后再次打开仍可显示内嵌图片.
-- 本地搜索覆盖已缓存正文; IMAP 账号在结果不足或查询明确要求全量时追加 `SEARCH` 并合并去重, POP3 账号只搜索本地缓存.
+- IMAP 和 POP3 都使用本地索引. 跨账号查询词留在 MailQuay, 只检索已拉取的正文.
 - 正文提取成功后, 邮件入库事务同时写入 `search_jobs`; indexer 异步更新 Bleve, 索引延迟不阻塞阅读.
 
 #### POP3 兼容模式
@@ -588,7 +588,7 @@ HTTP 层注意:
 - CJK 使用 Bleve 自带的 `cjk` 分析器: unicode tokenizer, width, lowercase, bigram. 需要空白导入 `analysis/lang/cjk` 完成注册.
 - 拉丁文按 unicode 词切分, 中文按二元组切分. 已知限制是中文短语召回偏宽, 用高亮和排序收敛, 不追求分词级精确.
 - 正文提取结果写入数据卷的 `text/<raw_sha256>` 派生缓存. 索引文档由 PostgreSQL 元数据和文本缓存组装; 缓存缺失时从 blob 重新解析. 文本缓存和 Bleve 索引都可以重建.
-- 未拉取正文时仍索引主题, 地址和时间, `body` 为空; 正文拉取后重新入队更新文档. 未拉取正文的邮件由 IMAP 服务端 `SEARCH` 补充, POP3 账号只搜索本地缓存.
+- 未拉取正文时仍索引主题, 地址和时间, `body` 为空; 正文拉取后重新入队更新文档.
 
 ### 6.2 索引一致性
 
@@ -603,13 +603,12 @@ HTTP 层注意:
 ### 6.3 查询
 
 - 搜索模式: `subject` 只匹配标题; `all` 匹配标题, 正文和地址字段.
-- 结构化条件: 账号, 文件夹, 收件人, 发件人, 是否有附件; 全部条件与自由文本之间是 AND.
+- 结构化条件包括账号、收件人、发件人和是否有附件, 与自由文本按 AND 组合. 文件夹范围由当前页面决定.
 - 收件人匹配 To, Cc 和 Bcc; 发件人匹配 From; 附件条件为 `true`, `false` 或未设置.
 - 自由文本在 `subject^3`, `from^2`, `body^1` 上做 disjunction, 提升主题和发件人的权重; 标题模式只使用 subject.
 - 文件夹条件先经 PostgreSQL 解析为 mailbox ID; 账号条件直接使用 account ID.
-- 结构化筛选是主路径, 手写操作符不是必需能力.
+- 筛选使用独立控件, `from:` 等文本按普通搜索词处理. 全局结果包含带标识的本地归档.
 - 过滤条件映射为 Bleve 布尔查询. 纯过滤的邮件列表仍走 PostgreSQL, 不经过 Bleve.
-- `in:` 和 `account:` 先经 PostgreSQL 解析为 ID, 再进入 Bleve 查询, 避免索引里保存可变名称.
 - 默认排序为 `-_score`, `received_at desc`, `message_id asc`. 游标保存排序键, 使用 `SearchAfter` 做深分页, 不用 offset.
 - 返回 `messageId`, `score` 和 `highlight`; 摘要来自 stored 字段和 term vectors.
 - 命中结果必须回表 PostgreSQL 取元数据; 已删除或不可见的 ID 直接丢弃; 本地归档结果带归档标识.
