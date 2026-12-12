@@ -440,10 +440,63 @@ func TestOutboxSendsSMTPAndMarksDraft(t *testing.T) {
 			t.Fatalf("restored copy missing: %v", err)
 		}
 		sink.mu.Lock()
-		defer sink.mu.Unlock()
-		if len(sink.raw) != 5 {
-			t.Fatalf("SMTP received %d messages, expected 5", len(sink.raw))
+		received := len(sink.raw)
+		sink.mu.Unlock()
+		if received != 5 {
+			t.Fatalf("SMTP received %d messages, expected 5", received)
 		}
+		sendWithMode := func(mode string) string {
+			t.Helper()
+			if _, err := st.Pool().Exec(ctx, `UPDATE accounts SET sent_copy_mode=$1 WHERE id=$2`, mode, copyAcct.ID); err != nil {
+				t.Fatal(err)
+			}
+			draft, err := composer.Create(ctx, compose.DraftInput{AccountID: copyAcct.ID, To: []string{"recipient@example.invalid"}, Subject: mode})
+			if err != nil {
+				t.Fatal(err)
+			}
+			item, err := composer.Send(ctx, compose.SendInput{DraftID: draft.ID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := composer.SendNow(ctx, item.ID); err != nil {
+				t.Fatal(err)
+			}
+			row, err := st.GetOutbox(ctx, item.ID)
+			if err != nil || row.Status != "sent" {
+				t.Fatalf("mode %s: %s %v", mode, row.Status, err)
+			}
+			return item.MessageIDHeader
+		}
+		checkSent := func(count int, header string, want bool) {
+			t.Helper()
+			if _, err := client.Select(ctx, "Sent"); err != nil {
+				t.Fatal(err)
+			}
+			uids, err := client.UIDSearchAll(ctx)
+			if err != nil || len(uids) != count {
+				t.Fatalf("sent count=%d want=%d err=%v", len(uids), count, err)
+			}
+			if found, err := client.HasMessageID(ctx, header); err != nil || found != want {
+				t.Fatalf("sent lookup=%v want=%v err=%v", found, want, err)
+			}
+		}
+		// Provider auto-filing disabled. Only explicit APPEND should create a copy.
+		checkSent(4, sendWithMode("append"), true)
+		delayed := sendWithMode("none")
+		checkSent(4, delayed, false)
+		// Finish a separate auto-mode delivery to pass the two-second lookup window.
+		checkSent(5, sendWithMode("auto"), true)
+		if _, err := client.Append(ctx, "Sent", nil, time.Now(), []byte("Message-ID: "+delayed+"\r\n\r\nlate")); err != nil {
+			t.Fatal(err)
+		}
+		checkSent(6, delayed, true)
+		original := sendWithMode("none")
+		const rewritten = "<rewritten@example.invalid>"
+		if _, err := client.Append(ctx, "Sent", nil, time.Now(), []byte("Message-ID: "+rewritten+"\r\n\r\nrewritten")); err != nil {
+			t.Fatal(err)
+		}
+		checkSent(7, original, false)
+		checkSent(7, rewritten, true)
 
 	})
 }
