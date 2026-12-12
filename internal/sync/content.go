@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -25,8 +25,10 @@ func (s *Service) Body(ctx context.Context, msg sqlcgen.Message, force bool) (me
 	}
 	part := ""
 	sha := msg.RawSha256
-	if acct.ReceiveProtocol == "imap" && acct.DownloadScope == "full_no_attachments" && !msg.LocalFlag && msg.PreservedAt == nil {
-		part = "body"
+	if acct.DownloadScope == "full_no_attachments" && !msg.LocalFlag && msg.PreservedAt == nil {
+		if acct.ReceiveProtocol == "imap" {
+			part = "body"
+		}
 		if sha == "" {
 			sha = msg.BodySha256
 		}
@@ -104,7 +106,7 @@ func (s *Service) readBlob(sha string) ([]byte, error) {
 		return nil, err
 	}
 	defer reader.Close()
-	return readAllLimit(reader, s.settings.MaxAttachmentBytes()+32<<20)
+	return readAllLimit(reader, 256<<20)
 }
 
 func (s *Service) presentBody(ctx context.Context, msg sqlcgen.Message, raw []byte, fetched bool) (message.Body, error) {
@@ -162,7 +164,7 @@ func (s *Service) cacheRaw(ctx context.Context, acct sqlcgen.Account, msg sqlcge
 	}
 	return s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
 		if sizes != nil {
-			n, err := q.SetPartialBody(ctx, sqlcgen.SetPartialBodyParams{ID: msg.ID, BodySha256: sha})
+			n, err := q.SetPartialBody(ctx, sqlcgen.SetPartialBodyParams{ID: msg.ID, BodySha256: sha, ExpectedRaw: msg.RawSha256})
 			if err != nil || n == 0 {
 				return err
 			}
@@ -344,4 +346,39 @@ func (s *Service) downloadRaw(ctx context.Context, acct sqlcgen.Account, msg sql
 		}
 	}
 	return nil, errors.New("message no longer exists on the POP3 server")
+}
+
+// trimCachedBody rebuilds the display copy locally so shrinking the scope
+// works offline and does not require another network download.
+func (s *Service) trimCachedBody(ctx context.Context, acct sqlcgen.Account, id uuid.UUID) error {
+	msg, err := s.store.GetMessage(ctx, id)
+	if err != nil {
+		return err
+	}
+	if msg.RawSha256 == "" || msg.LocalFlag || msg.PreservedAt != nil {
+		return nil
+	}
+	raw, err := s.readBlob(msg.RawSha256)
+	if err != nil {
+		return err
+	}
+	parsed, err := mime.Parse(raw, mime.Options{})
+	if err != nil {
+		return err
+	}
+	omit := make(map[string]int64)
+	for _, att := range parsed.Attachments {
+		if strings.HasPrefix(att.ContentType, "image/") && (att.ContentID != "" || att.Disposition == "inline") {
+			continue
+		}
+		omit[att.PartPath] = att.Size
+	}
+	if len(omit) == 0 {
+		return nil
+	}
+	display, err := mime.WithoutAttachments(raw, omit)
+	if err != nil {
+		return err
+	}
+	return s.cacheRaw(ctx, acct, msg, display, omit)
 }

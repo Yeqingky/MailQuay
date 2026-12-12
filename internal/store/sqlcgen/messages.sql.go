@@ -43,22 +43,6 @@ func (q *Queries) ApplyRemoteFlags(ctx context.Context, arg ApplyRemoteFlagsPara
 	return err
 }
 
-const clearMessageAttachmentCache = `-- name: ClearMessageAttachmentCache :exec
-UPDATE messages SET attachments_state = 'missing', updated_at = now()
-WHERE account_id = $1 AND NOT local_flag AND preserved_at IS NULL
-  AND ($2::uuid IS NULL OR mailbox_id = $2::uuid)
-`
-
-type ClearMessageAttachmentCacheParams struct {
-	AccountID uuid.UUID  `json:"account_id"`
-	MailboxID *uuid.UUID `json:"mailbox_id"`
-}
-
-func (q *Queries) ClearMessageAttachmentCache(ctx context.Context, arg ClearMessageAttachmentCacheParams) error {
-	_, err := q.db.Exec(ctx, clearMessageAttachmentCache, arg.AccountID, arg.MailboxID)
-	return err
-}
-
 const clearMessageBodyCache = `-- name: ClearMessageBodyCache :exec
 UPDATE messages SET raw_sha256 = '', body_sha256 = '', body_state = 'missing', attachments_state = 'missing', updated_at = now()
 WHERE account_id = $1 AND NOT local_flag AND preserved_at IS NULL
@@ -835,6 +819,32 @@ func (q *Queries) ListAllMessages(ctx context.Context) ([]Message, error) {
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listBodiesToTrim = `-- name: ListBodiesToTrim :many
+SELECT m.id FROM messages m JOIN mailboxes mb ON m.mailbox_id=mb.id
+WHERE m.account_id=$1 AND NOT m.local_flag AND m.preserved_at IS NULL AND NOT mb.local_only
+  AND m.raw_sha256<>'' AND m.has_attachments
+`
+
+func (q *Queries) ListBodiesToTrim(ctx context.Context, accountID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listBodiesToTrim, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -2046,7 +2056,7 @@ func (q *Queries) SetMessagePreservedAt(ctx context.Context, arg SetMessagePrese
 }
 
 const setMessageRawInfo = `-- name: SetMessageRawInfo :exec
-UPDATE messages SET raw_sha256 = $2, body_state = $3, updated_at = now() WHERE id = $1
+UPDATE messages SET raw_sha256 = $2, body_sha256 = '', body_state = $3, updated_at = now() WHERE id = $1
 `
 
 type SetMessageRawInfoParams struct {
@@ -2076,17 +2086,19 @@ func (q *Queries) SetMessagesThread(ctx context.Context, arg SetMessagesThreadPa
 }
 
 const setPartialBody = `-- name: SetPartialBody :execrows
-UPDATE messages SET body_sha256=$2, body_state='cached', updated_at=now()
-WHERE id=$1 AND raw_sha256='' AND NOT local_flag AND preserved_at IS NULL
+UPDATE messages SET body_sha256=$2, raw_sha256='', body_state='cached', updated_at=now()
+WHERE messages.id=$1 AND raw_sha256=$3 AND NOT local_flag AND preserved_at IS NULL
+  AND EXISTS (SELECT 1 FROM accounts WHERE id=messages.account_id AND download_scope='full_no_attachments' AND deleted_at IS NULL)
 `
 
 type SetPartialBodyParams struct {
-	ID         uuid.UUID `json:"id"`
-	BodySha256 string    `json:"body_sha256"`
+	ID          uuid.UUID `json:"id"`
+	BodySha256  string    `json:"body_sha256"`
+	ExpectedRaw string    `json:"expected_raw"`
 }
 
 func (q *Queries) SetPartialBody(ctx context.Context, arg SetPartialBodyParams) (int64, error) {
-	result, err := q.db.Exec(ctx, setPartialBody, arg.ID, arg.BodySha256)
+	result, err := q.db.Exec(ctx, setPartialBody, arg.ID, arg.BodySha256, arg.ExpectedRaw)
 	if err != nil {
 		return 0, err
 	}

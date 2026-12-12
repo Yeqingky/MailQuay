@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -197,6 +198,50 @@ func TestIMAPInitialSyncAndBodyFetch(t *testing.T) {
 		if err != nil || string(original) != string(raw2) {
 			t.Fatalf("original MIME differs: %v", err)
 		}
+		if _, err := st.Pool().Exec(ctx, `UPDATE accounts SET download_scope='full_with_attachments'`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := messages.Body(ctx, row.ID, true); err != nil {
+			t.Fatal(err)
+		}
+		full, err := st.GetMessage(ctx, row.ID)
+		if err != nil || full.BodySha256 != "" || full.RawSha256 == "" {
+			t.Errorf("full cache still references partial body: %v", err)
+		}
+		attachments, err := messages.Attachments(ctx, row.ID)
+		if err != nil || len(attachments) != 2 {
+			t.Fatal("full cache missing attachments", err)
+		}
+		var pdfHash string
+		for _, att := range attachments {
+			if att.PartPath == "2" {
+				pdfHash = att.Sha256
+			}
+		}
+		if pdfHash == "" {
+			t.Fatal("missing full PDF cache")
+		}
+		if _, err := st.Pool().Exec(ctx, `UPDATE accounts SET download_scope='full_no_attachments'`); err != nil {
+			t.Fatal(err)
+		}
+		syncer.ReconcileScope(ctx, acct.ID)
+		if err := syncer.SyncNow(ctx, acct.ID); err != nil {
+			t.Fatal(err)
+		}
+		partial, err := messages.Body(ctx, row.ID, false)
+		if err != nil || partial.FetchedFromServer || !strings.Contains(partial.HTML, "café") || len(partial.Attachments) != 2 {
+			t.Fatalf("scope shrink lost cached body or metadata: %v attachments=%d", err, len(partial.Attachments))
+		}
+		for _, att := range partial.Attachments {
+			if (att.PartPath == "1.2") != blobs.HasBlob(att.Sha256) {
+				t.Fatalf("unexpected attachment cache %s", att.PartPath)
+			}
+		}
+		refs, err := st.ListReferencedBlobs(ctx)
+		if err != nil || slices.Contains(refs, full.RawSha256) || slices.Contains(refs, pdfHash) {
+			t.Fatalf("obsolete MIME or PDF still referenced: %v", err)
+		}
+
 	}
 	// Second sync must be idempotent.
 	if err := syncer.SyncNow(ctx, acct.ID); err != nil {

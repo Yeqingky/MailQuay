@@ -116,6 +116,14 @@ func (s *Server) RetryTask(w http.ResponseWriter, r *http.Request, id openapiUUI
 		}
 		w.WriteHeader(http.StatusAccepted)
 		return
+	case "scope_reconcile":
+		if task.AccountID == nil {
+			s.error(w, r, http.StatusConflict, "not_retryable", "Account unavailable.")
+			return
+		}
+		s.sync.ReconcileScope(r.Context(), *task.AccountID)
+		w.WriteHeader(http.StatusAccepted)
+		return
 	case "mark_cache":
 		queued, err := s.sync.RetryMarkedBody(r.Context(), taskID)
 		if err != nil {

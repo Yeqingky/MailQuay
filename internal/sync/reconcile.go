@@ -3,7 +3,6 @@ package sync
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -54,13 +53,17 @@ func (s *Service) runScopeReconcile(ctx context.Context, acct sqlcgen.Account) {
 			s.logger.Debug("clear attachments", "account", acct.ID, "error", err)
 		}
 	case "full_no_attachments":
-		if err := s.store.ClearMessageAttachmentCache(ctx, sqlcgen.ClearMessageAttachmentCacheParams{AccountID: acct.ID}); err != nil {
-			s.logger.Debug("clear attachment cache", "account", acct.ID, "error", err)
+		ids, err := s.store.ListBodiesToTrim(ctx, acct.ID)
+		if err != nil {
+			s.failTaskForAccount(ctx, "scope_reconcile", acct.ID, err)
+			return
 		}
-		if err := s.store.DeleteAttachmentsForAccount(ctx, sqlcgen.DeleteAttachmentsForAccountParams{
-			AccountID: acct.ID, KeepInline: true,
-		}); err != nil {
-			s.logger.Debug("clear attachments", "account", acct.ID, "error", err)
+		for _, id := range ids {
+			if err := s.trimCachedBody(ctx, acct, id); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				s.logger.Warn("trim cached body", "message", id, "error", err)
+				s.failTaskForAccount(ctx, "scope_reconcile", acct.ID, errors.New("could not trim cached attachments"))
+				return
+			}
 		}
 	}
 	if acct.ReceiveProtocol == "imap" && acct.DownloadScope != "headers" {
@@ -81,6 +84,4 @@ func (s *Service) runScopeReconcile(ctx context.Context, acct sqlcgen.Account) {
 		"taskId": task.ID.String(), "type": "scope_reconcile", "status": "completed", "done": total, "total": total,
 	})
 	s.hub.Publish("task.removed", map[string]any{"taskId": task.ID.String()})
-	_ = done
-	_ = time.Now
 }

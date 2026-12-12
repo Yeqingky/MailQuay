@@ -124,7 +124,7 @@ UPDATE messages SET body_state = $2, snippet = $3, updated_at = now() WHERE id =
 UPDATE messages SET body_state = $2, attachments_state = $3, snippet = $4, has_attachments = $5, updated_at = now() WHERE id = $1;
 
 -- name: SetMessageRawInfo :exec
-UPDATE messages SET raw_sha256 = $2, body_state = $3, updated_at = now() WHERE id = $1;
+UPDATE messages SET raw_sha256 = $2, body_sha256 = '', body_state = $3, updated_at = now() WHERE id = $1;
 
 -- name: SetMessageDedupeKey :exec
 UPDATE messages SET dedupe_key = $2, updated_at = now() WHERE id = $1;
@@ -283,10 +283,10 @@ UPDATE messages SET raw_sha256 = '', body_sha256 = '', body_state = 'missing', a
 WHERE account_id = sqlc.arg(account_id) AND NOT local_flag AND preserved_at IS NULL
   AND (sqlc.narg(mailbox_id)::uuid IS NULL OR mailbox_id = sqlc.narg(mailbox_id)::uuid);
 
--- name: ClearMessageAttachmentCache :exec
-UPDATE messages SET attachments_state = 'missing', updated_at = now()
-WHERE account_id = sqlc.arg(account_id) AND NOT local_flag AND preserved_at IS NULL
-  AND (sqlc.narg(mailbox_id)::uuid IS NULL OR mailbox_id = sqlc.narg(mailbox_id)::uuid);
+-- name: ListBodiesToTrim :many
+SELECT m.id FROM messages m JOIN mailboxes mb ON m.mailbox_id=mb.id
+WHERE m.account_id=$1 AND NOT m.local_flag AND m.preserved_at IS NULL AND NOT mb.local_only
+  AND m.raw_sha256<>'' AND m.has_attachments;
 
 -- name: ListMessagesOlderThan :many
 SELECT * FROM messages
@@ -325,5 +325,6 @@ SELECT uid::bigint FROM messages WHERE mailbox_id=sqlc.arg(mailbox_id) AND uid >
 SELECT EXISTS (SELECT 1 FROM messages WHERE mailbox_id=$1 AND uid IS NULL AND message_id_header <> '');
 
 -- name: SetPartialBody :execrows
-UPDATE messages SET body_sha256=$2, body_state='cached', updated_at=now()
-WHERE id=$1 AND raw_sha256='' AND NOT local_flag AND preserved_at IS NULL;
+UPDATE messages SET body_sha256=$2, raw_sha256='', body_state='cached', updated_at=now()
+WHERE messages.id=$1 AND raw_sha256=sqlc.arg(expected_raw) AND NOT local_flag AND preserved_at IS NULL
+  AND EXISTS (SELECT 1 FROM accounts WHERE id=messages.account_id AND download_scope='full_no_attachments' AND deleted_at IS NULL);
