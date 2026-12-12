@@ -174,13 +174,28 @@ func (q *Queries) DeleteMessage(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
-const deleteMessagesByMailbox = `-- name: DeleteMessagesByMailbox :exec
-DELETE FROM messages WHERE mailbox_id = $1
+const deleteMessagesByMailbox = `-- name: DeleteMessagesByMailbox :many
+DELETE FROM messages WHERE mailbox_id = $1 RETURNING id
 `
 
-func (q *Queries) DeleteMessagesByMailbox(ctx context.Context, mailboxID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, deleteMessagesByMailbox, mailboxID)
-	return err
+func (q *Queries) DeleteMessagesByMailbox(ctx context.Context, mailboxID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, deleteMessagesByMailbox, mailboxID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const findMessageByHeader = `-- name: FindMessageByHeader :one
@@ -1108,35 +1123,6 @@ func (q *Queries) ListMarkedForAccount(ctx context.Context, accountID uuid.UUID)
 			&i.UpdatedAt,
 			&i.BodySha256,
 		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listMessageIDsByMailbox = `-- name: ListMessageIDsByMailbox :many
-SELECT id, uid FROM messages WHERE mailbox_id = $1
-`
-
-type ListMessageIDsByMailboxRow struct {
-	ID  uuid.UUID `json:"id"`
-	Uid *int64    `json:"uid"`
-}
-
-func (q *Queries) ListMessageIDsByMailbox(ctx context.Context, mailboxID uuid.UUID) ([]ListMessageIDsByMailboxRow, error) {
-	rows, err := q.db.Query(ctx, listMessageIDsByMailbox, mailboxID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListMessageIDsByMailboxRow
-	for rows.Next() {
-		var i ListMessageIDsByMailboxRow
-		if err := rows.Scan(&i.ID, &i.Uid); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

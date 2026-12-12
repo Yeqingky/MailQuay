@@ -288,23 +288,21 @@ func (s *Service) mailboxNewUIDs(ctx context.Context, client *imapclient.Client,
 }
 
 func (s *Service) clearMailbox(ctx context.Context, mb sqlcgen.Mailbox) error {
-	ids, err := s.store.ListMessageIDsByMailbox(ctx, mb.ID)
-	if err != nil {
-		return fmt.Errorf("list mailbox messages: %w", err)
-	}
-	for _, id := range ids {
-		s.enqueueSearch(ctx, id.ID, "delete")
-	}
-	if err := s.store.DeleteMessagesByMailbox(ctx, mb.ID); err != nil {
-		return fmt.Errorf("delete mailbox messages: %w", err)
-	}
-	if err := s.store.DeletePendingOpsByMailbox(ctx, &mb.ID); err != nil {
-		s.logger.Debug("delete pending ops", "mailbox", mb.ID, "error", err)
-	}
-	if err := s.store.ResetMailboxUIDs(ctx, mb.ID); err != nil {
-		return fmt.Errorf("reset mailbox uids: %w", err)
-	}
-	return nil
+	return s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
+		ids, err := q.DeleteMessagesByMailbox(ctx, mb.ID)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if _, err := q.EnqueueSearchJob(ctx, sqlcgen.EnqueueSearchJobParams{ID: uuid.MustParse(platform.NewID()), MessageID: id, Op: "delete"}); err != nil {
+				return err
+			}
+		}
+		if err := q.DeletePendingOpsByMailbox(ctx, &mb.ID); err != nil {
+			return err
+		}
+		return q.ResetMailboxUIDs(ctx, mb.ID)
+	})
 }
 
 func (s *Service) reconcileRecentFlags(ctx context.Context, client *imapclient.Client, acct sqlcgen.Account, mb sqlcgen.Mailbox) error {

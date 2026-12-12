@@ -66,7 +66,12 @@ func (s *Service) processAccountOps(ctx context.Context, acct sqlcgen.Account) e
 		return err
 	}
 	return s.sessions.TryDoMutation(ctx, acct.ID, opsWait, s.imapDialer(acct, creds), func(ctx context.Context, client *imapclient.Client) error {
-		return s.applyAccountOps(ctx, client, acct, ops)
+		// Sync may have retired these UIDs while this worker waited for the mutation gate.
+		current, err := s.store.ListPendingOps(ctx, sqlcgen.ListPendingOpsParams{AccountID: acct.ID, Limit: 50})
+		if err != nil {
+			return err
+		}
+		return s.applyAccountOps(ctx, client, acct, current)
 	})
 }
 
@@ -78,17 +83,22 @@ func (s *Service) applyAccountOps(ctx context.Context, client *imapclient.Client
 		}
 		mb, err := s.store.GetMailbox(ctx, *op.MailboxID)
 		if err != nil {
-			_ = s.store.CompletePendingOp(ctx, op.ID)
-			continue
+			return err
 		}
-		if mb.SyncMode == "off" || mb.LocalOnly || mb.Role == "sent" {
+		if mb.SyncMode != "full" || mb.LocalOnly || mb.Role == "sent" {
 			_ = s.store.CompletePendingOp(ctx, op.ID)
 			continue
 		}
 		if selected != mb.Path {
-			if _, err := client.Select(ctx, mb.Path); err != nil {
+			selected = ""
+			state, err := client.Select(ctx, mb.Path)
+			if err != nil {
 				s.retryOp(ctx, op, err)
 				continue
+			}
+			if mb.Uidvalidity == nil || uint32(*mb.Uidvalidity) != state.UIDValidity {
+				s.TriggerAccount(acct.ID)
+				return errors.New("mailbox UIDVALIDITY requires reconciliation")
 			}
 			selected = mb.Path
 		}

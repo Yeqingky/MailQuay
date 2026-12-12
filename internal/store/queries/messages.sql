@@ -95,9 +95,6 @@ LIMIT sqlc.arg(page_limit);
 -- name: ListMessagesByIDs :many
 SELECT * FROM messages WHERE id = ANY(sqlc.arg(ids)::uuid[]);
 
--- name: ListMessageIDsByMailbox :many
-SELECT id, uid FROM messages WHERE mailbox_id = $1;
-
 -- name: RecentMailboxUIDs :many
 SELECT uid::bigint FROM messages WHERE mailbox_id=$1 AND uid IS NOT NULL ORDER BY uid DESC LIMIT 200;
 
@@ -139,8 +136,8 @@ UPDATE messages SET mailbox_id = $2, uid = $3, updated_at = now() WHERE id = $1;
 -- name: DeleteMessage :exec
 DELETE FROM messages WHERE id = $1;
 
--- name: DeleteMessagesByMailbox :exec
-DELETE FROM messages WHERE mailbox_id = $1;
+-- name: DeleteMessagesByMailbox :many
+DELETE FROM messages WHERE mailbox_id = $1 RETURNING id;
 
 -- name: DeleteCleanupMessages :exec
 DELETE FROM messages WHERE id=ANY(sqlc.arg(ids)::uuid[]) AND preserved_at IS NULL;

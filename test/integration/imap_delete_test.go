@@ -190,6 +190,19 @@ func TestIMAPDeleteMovesToTrash(t *testing.T) {
 		t.Fatalf("move dest = %q, want %q", payload.Dest, trash.Path)
 	}
 
+	// The same numeric UID can identify unrelated mail after a server reset.
+	if _, err := st.Pool().Exec(ctx, `UPDATE mailboxes SET uidvalidity=uidvalidity+1 WHERE id=$1`, inbox.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncer.ProcessOpsNow(ctx, acct.ID); err == nil {
+		t.Fatal("MOVE allowed despite UIDVALIDITY mismatch")
+	}
+	if _, err := st.Pool().Exec(ctx, `UPDATE mailboxes SET uidvalidity=uidvalidity-1 WHERE id=$1`, inbox.ID); err != nil {
+		t.Fatal(err)
+	}
+	if ops, err := st.ListPendingOps(ctx, sqlcgen.ListPendingOpsParams{AccountID: acct.ID, Limit: 10}); err != nil || len(ops) != 1 {
+		t.Fatalf("stale operation acknowledged without reconciliation: %v", err)
+	}
 	if err := syncer.ProcessOpsNow(ctx, acct.ID); err != nil {
 		t.Fatal(err)
 	}
