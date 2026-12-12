@@ -244,12 +244,8 @@ SELECT COALESCE(sum(mb.total), 0)::bigint FROM mailboxes mb WHERE mb.role = $1;
 -- name: CountUnreadInMailbox :one
 SELECT count(*) FROM messages WHERE mailbox_id = $1 AND NOT ('\Seen' = ANY(flags));
 
--- name: UpdateFlagsByDedupe :exec
-UPDATE messages SET flags = $3, keywords = $4, updated_at = now()
-WHERE account_id = $1 AND dedupe_key = $2;
-
 -- name: GetMessagesByDedupe :many
-SELECT * FROM messages WHERE account_id = $1 AND dedupe_key = $2;
+SELECT * FROM messages WHERE account_id = $1 AND dedupe_key = $2 ORDER BY id FOR UPDATE;
 
 -- name: FindMessageByUID :one
 SELECT * FROM messages WHERE mailbox_id = $1 AND uid = $2;

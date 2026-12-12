@@ -134,6 +134,14 @@ func TestIMAPMarkReadUpdatesMailboxCounts(t *testing.T) {
 	if len(rows) != 1 {
 		t.Fatalf("inbox messages = %d, want 1", len(rows))
 	}
+	if _, err := st.Pool().Exec(ctx, `WITH box AS (INSERT INTO mailboxes(id,account_id,path,name) VALUES(gen_random_uuid(),$1,'Other','Other') RETURNING id)
+    INSERT INTO messages(id,account_id,mailbox_id,uid,dedupe_key,received_at,flags,keywords)
+    SELECT gen_random_uuid(),$1,id,11,$2,now(),ARRAY['\Answered'],ARRAY['keep'] FROM box`, acct.ID, rows[0].DedupeKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, `DELETE FROM body_jobs;DELETE FROM search_jobs`); err != nil {
+		t.Fatal(err)
+	}
 	read := false
 	if _, err := messages.Update(ctx, rows[0].ID, &read, nil); err != nil {
 		t.Fatal(err)
@@ -147,5 +155,9 @@ func TestIMAPMarkReadUpdatesMailboxCounts(t *testing.T) {
 	}
 	if inbox.Total != 1 {
 		t.Fatalf("total after read = %d, want 1", inbox.Total)
+	}
+	var copies, ops, jobs int
+	if err := st.Pool().QueryRow(ctx, `SELECT count(*) FILTER(WHERE 'keep'=ANY(keywords) AND flags @> ARRAY['\Answered','\Seen']),(SELECT count(*) FROM pending_ops WHERE kind='flags'),(SELECT count(*) FROM search_jobs) FROM messages`).Scan(&copies, &ops, &jobs); err != nil || copies != 1 || ops != 2 || jobs != 2 {
+		t.Fatalf("preserved copy flags=%d remote operations=%d index jobs=%d err=%v", copies, ops, jobs, err)
 	}
 }

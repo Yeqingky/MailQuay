@@ -576,7 +576,7 @@ func (q *Queries) GetMessage(ctx context.Context, id uuid.UUID) (Message, error)
 }
 
 const getMessagesByDedupe = `-- name: GetMessagesByDedupe :many
-SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at, body_sha256 FROM messages WHERE account_id = $1 AND dedupe_key = $2
+SELECT id, account_id, mailbox_id, uid, pop3_uidl, modseq, message_id_header, provider_msg_id, dedupe_key, in_reply_to, references_list, thread_id, subject, from_addr, to_addrs, cc_addrs, bcc_addrs, sent_at, received_at, size, flags, keywords, local_flag, preserved_at, snippet, has_attachments, raw_sha256, body_state, attachments_state, created_at, updated_at, body_sha256 FROM messages WHERE account_id = $1 AND dedupe_key = $2 ORDER BY id FOR UPDATE
 `
 
 type GetMessagesByDedupeParams struct {
@@ -2106,28 +2106,6 @@ func (q *Queries) SetPartialBody(ctx context.Context, arg SetPartialBodyParams) 
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const updateFlagsByDedupe = `-- name: UpdateFlagsByDedupe :exec
-UPDATE messages SET flags = $3, keywords = $4, updated_at = now()
-WHERE account_id = $1 AND dedupe_key = $2
-`
-
-type UpdateFlagsByDedupeParams struct {
-	AccountID uuid.UUID `json:"account_id"`
-	DedupeKey string    `json:"dedupe_key"`
-	Flags     []string  `json:"flags"`
-	Keywords  []string  `json:"keywords"`
-}
-
-func (q *Queries) UpdateFlagsByDedupe(ctx context.Context, arg UpdateFlagsByDedupeParams) error {
-	_, err := q.db.Exec(ctx, updateFlagsByDedupe,
-		arg.AccountID,
-		arg.DedupeKey,
-		arg.Flags,
-		arg.Keywords,
-	)
-	return err
 }
 
 const updateMessageFlags = `-- name: UpdateMessageFlags :exec

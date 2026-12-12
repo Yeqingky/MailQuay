@@ -232,33 +232,51 @@ func (s *Service) Update(ctx context.Context, id uuid.UUID, unread, marked *bool
 	if marked != nil && !*marked && msg.PreservedAt != nil {
 		return sqlcgen.Message{}, ErrPreserved
 	}
-	acct, err := s.store.GetAccount(ctx, msg.AccountID)
-	if err != nil {
-		return sqlcgen.Message{}, fmt.Errorf("load account: %w", err)
-	}
-	mb, err := s.store.GetMailbox(ctx, msg.MailboxID)
-	if err != nil {
-		return sqlcgen.Message{}, fmt.Errorf("load mailbox: %w", err)
-	}
 	if unread != nil {
-		flags := toggleFlag(msg.Flags, "\\Seen", !*unread)
-		if err := s.store.UpdateFlagsByDedupe(ctx, sqlcgen.UpdateFlagsByDedupeParams{
-			AccountID: msg.AccountID, DedupeKey: msg.DedupeKey, Flags: flags, Keywords: msg.Keywords,
-		}); err != nil {
-			return sqlcgen.Message{}, fmt.Errorf("update flags: %w", err)
+		err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
+			acct, err := q.GetAccount(ctx, msg.AccountID)
+			if err != nil {
+				return err
+			}
+			copies, err := q.GetMessagesByDedupe(ctx, sqlcgen.GetMessagesByDedupeParams{AccountID: msg.AccountID, DedupeKey: msg.DedupeKey})
+			if err != nil {
+				return err
+			}
+			payload, _ := json.Marshal(map[string]any{"add": !*unread, "flags": []string{"\\Seen"}})
+			for _, row := range copies {
+				flags := toggleFlag(row.Flags, "\\Seen", !*unread)
+				if err := q.UpdateMessageFlags(ctx, sqlcgen.UpdateMessageFlagsParams{ID: row.ID, Flags: flags, Keywords: row.Keywords}); err != nil {
+					return err
+				}
+				if row.ID == msg.ID {
+					msg.Flags = flags
+				}
+				if _, err := q.EnqueueSearchJob(ctx, sqlcgen.EnqueueSearchJobParams{ID: uuid.MustParse(platform.NewID()), MessageID: row.ID, Op: "index"}); err != nil {
+					return err
+				}
+				if acct.DeletedAt != nil || acct.ReceiveProtocol != "imap" || row.PreservedAt != nil || row.Uid == nil {
+					continue
+				}
+				mb, err := q.GetMailbox(ctx, row.MailboxID)
+				if err != nil {
+					return err
+				}
+				if mb.Role == "sent" || mb.LocalOnly || mb.SyncMode == "pull" {
+					continue
+				}
+				if _, err := q.EnqueuePendingOp(ctx, sqlcgen.EnqueuePendingOpParams{
+					ID: uuid.MustParse(platform.NewID()), AccountID: row.AccountID, MailboxID: &row.MailboxID,
+					MessageID: &row.ID, Uid: row.Uid, Kind: "flags", Payload: payload,
+				}); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return sqlcgen.Message{}, fmt.Errorf("update read state: %w", err)
 		}
 		s.refreshDedupeMailboxCounts(ctx, msg)
-		if acct.DeletedAt == nil && msg.PreservedAt == nil && acct.ReceiveProtocol == "imap" && mb.Role != "sent" && !mb.LocalOnly {
-			payload, _ := json.Marshal(map[string]any{"add": !*unread, "flags": []string{"\\Seen"}})
-			_, err := s.store.EnqueuePendingOp(ctx, sqlcgen.EnqueuePendingOpParams{
-				ID: uuid.MustParse(platform.NewID()), AccountID: msg.AccountID, MailboxID: &msg.MailboxID,
-				MessageID: &msg.ID, Uid: msg.Uid, Kind: "flags", Payload: payload,
-			})
-			if err != nil {
-				s.logger.Warn("queue flag op", "message", id, "error", err)
-			}
-		}
-		msg.Flags = flags
 	}
 	if marked != nil {
 		if err := s.store.SetMessagesLocalFlagByDedupe(ctx, sqlcgen.SetMessagesLocalFlagByDedupeParams{
