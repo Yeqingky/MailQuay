@@ -273,7 +273,6 @@ func (a *App) Run(ctx context.Context) error {
 	defer cancelIndex()
 	go a.indexer.Run(indexCtx)
 	go a.compose.Run(ctx)
-	go a.push.Run(ctx, a.hub)
 	go a.cleanupLoop(ctx)
 
 	errCh := make(chan error, 1)
