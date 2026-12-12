@@ -90,8 +90,20 @@ func (s *Service) runBodyJob(parent context.Context, job sqlcgen.BodyJob) {
 	saveCtx, stop := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
 	defer stop()
 	if err == nil || errors.Is(err, pgx.ErrNoRows) {
-		err = s.store.FinishBody(saveCtx, sqlcgen.FinishBodyParams{MessageID: job.MessageID, Attempts: job.Attempts})
+		var resolved int64
+		resolved, err = s.store.FinishBody(saveCtx, sqlcgen.FinishBodyParams{MessageID: job.MessageID, Attempts: job.Attempts})
+		if resolved > 0 {
+			s.publishTaskID(saveCtx, job.MessageID)
+		}
 	} else {
+		if parent.Err() == nil {
+			task, taskErr := s.store.FailMarkedBody(saveCtx, sqlcgen.FailMarkedBodyParams{ID: job.MessageID, Attempts: job.Attempts})
+			if taskErr == nil {
+				s.publishTask(task)
+			} else if !errors.Is(taskErr, pgx.ErrNoRows) {
+				s.logger.Warn("record mark failure", "error", taskErr)
+			}
+		}
 		if errors.Is(err, imapclient.ErrAuthentication) {
 			s.updateRetryState(saveCtx, job.AccountID, syncRequest{accountID: job.AccountID}, err)
 		}
@@ -119,7 +131,8 @@ func (s *Service) prefetch(ctx context.Context, job sqlcgen.BodyJob) error {
 	if (!msg.LocalFlag && !s.shouldPrefetch(acct, msg)) || acct.DeletedAt != nil {
 		return nil
 	}
-	_, err = s.Body(ctx, msg, acct.DownloadScope == "full_with_attachments" && msg.AttachmentsState != "cached")
+	full := msg.LocalFlag || acct.DownloadScope == "full_with_attachments"
+	_, err = s.Body(ctx, msg, full && msg.AttachmentsState != "cached")
 	if err != nil {
 		return err
 	}
@@ -127,8 +140,17 @@ func (s *Service) prefetch(ctx context.Context, job sqlcgen.BodyJob) error {
 	if err != nil {
 		return err
 	}
-	if cached.BodyState != "cached" {
+	if cached.BodyState != "cached" || (full && (cached.RawSha256 == "" || cached.AttachmentsState != "cached")) {
 		return errors.New("body cache write incomplete")
 	}
 	return nil
+}
+
+// RetryMarkedBody makes one failed cache job eligible for immediate retry.
+func (s *Service) RetryMarkedBody(ctx context.Context, id uuid.UUID) (bool, error) {
+	n, err := s.store.RetryMarkedBody(ctx, id)
+	if n > 0 {
+		s.wakeBodies()
+	}
+	return n > 0, err
 }

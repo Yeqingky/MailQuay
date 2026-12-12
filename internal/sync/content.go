@@ -202,6 +202,7 @@ func (s *Service) cacheRaw(ctx context.Context, acct sqlcgen.Account, msg sqlcge
 const bodyFetchInterval = 200 * time.Millisecond
 
 type fetchKey struct {
+	retain  bool
 	part    string
 	id      uuid.UUID
 	mailbox uuid.UUID
@@ -216,7 +217,7 @@ type fetchResult struct {
 }
 
 func (s *Service) fetchContent(ctx context.Context, acct sqlcgen.Account, msg sqlcgen.Message, part string) ([]byte, error) {
-	key := fetchKey{part: part, id: msg.ID, mailbox: msg.MailboxID, scope: acct.DownloadScope}
+	key := fetchKey{retain: msg.LocalFlag || msg.PreservedAt != nil, part: part, id: msg.ID, mailbox: msg.MailboxID, scope: acct.DownloadScope}
 	if msg.Uid != nil {
 		key.uid = *msg.Uid
 	}

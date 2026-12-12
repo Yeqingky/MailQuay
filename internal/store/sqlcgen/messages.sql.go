@@ -2060,21 +2060,6 @@ func (q *Queries) SetMessageRawInfo(ctx context.Context, arg SetMessageRawInfoPa
 	return err
 }
 
-const setMessagesLocalFlagByDedupe = `-- name: SetMessagesLocalFlagByDedupe :exec
-UPDATE messages SET local_flag = $3, updated_at = now() WHERE account_id = $1 AND dedupe_key = $2
-`
-
-type SetMessagesLocalFlagByDedupeParams struct {
-	AccountID uuid.UUID `json:"account_id"`
-	DedupeKey string    `json:"dedupe_key"`
-	LocalFlag bool      `json:"local_flag"`
-}
-
-func (q *Queries) SetMessagesLocalFlagByDedupe(ctx context.Context, arg SetMessagesLocalFlagByDedupeParams) error {
-	_, err := q.db.Exec(ctx, setMessagesLocalFlagByDedupe, arg.AccountID, arg.DedupeKey, arg.LocalFlag)
-	return err
-}
-
 const setMessagesThread = `-- name: SetMessagesThread :exec
 UPDATE messages SET thread_id = $1, updated_at = now()
 WHERE id = ANY($2::uuid[])

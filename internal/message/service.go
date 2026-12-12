@@ -229,82 +229,82 @@ func (s *Service) Update(ctx context.Context, id uuid.UUID, unread, marked *bool
 	if err != nil {
 		return sqlcgen.Message{}, err
 	}
-	if marked != nil && !*marked && msg.PreservedAt != nil {
-		return sqlcgen.Message{}, ErrPreserved
+	if unread == nil && marked == nil {
+		return msg, nil
 	}
-	if unread != nil {
-		err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
-			acct, err := q.GetAccount(ctx, msg.AccountID)
-			if err != nil {
-				return err
-			}
-			copies, err := q.GetMessagesByDedupe(ctx, sqlcgen.GetMessagesByDedupeParams{AccountID: msg.AccountID, DedupeKey: msg.DedupeKey})
-			if err != nil {
-				return err
-			}
-			payload, _ := json.Marshal(map[string]any{"add": !*unread, "flags": []string{"\\Seen"}})
-			for _, row := range copies {
-				flags := toggleFlag(row.Flags, "\\Seen", !*unread)
-				if err := q.UpdateMessageFlags(ctx, sqlcgen.UpdateMessageFlagsParams{ID: row.ID, Flags: flags, Keywords: row.Keywords}); err != nil {
-					return err
-				}
-				if row.ID == msg.ID {
-					msg.Flags = flags
-				}
-				if _, err := q.EnqueueSearchJob(ctx, sqlcgen.EnqueueSearchJobParams{ID: uuid.MustParse(platform.NewID()), MessageID: row.ID, Op: "index"}); err != nil {
-					return err
-				}
-				if acct.DeletedAt != nil || acct.ReceiveProtocol != "imap" || row.PreservedAt != nil || row.Uid == nil {
-					continue
-				}
-				mb, err := q.GetMailbox(ctx, row.MailboxID)
-				if err != nil {
-					return err
-				}
-				if mb.Role == "sent" || mb.LocalOnly || mb.SyncMode == "pull" {
-					continue
-				}
-				if _, err := q.EnqueuePendingOp(ctx, sqlcgen.EnqueuePendingOpParams{
-					ID: uuid.MustParse(platform.NewID()), AccountID: row.AccountID, MailboxID: &row.MailboxID,
-					MessageID: &row.ID, Uid: row.Uid, Kind: "flags", Payload: payload,
-				}); err != nil {
-					return err
-				}
-			}
-			return nil
-		})
+	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
+		acct, err := q.GetAccount(ctx, msg.AccountID)
 		if err != nil {
-			return sqlcgen.Message{}, fmt.Errorf("update read state: %w", err)
+			return err
 		}
-		s.refreshDedupeMailboxCounts(ctx, msg)
-	}
-	if marked != nil {
-		if err := s.store.SetMessagesLocalFlagByDedupe(ctx, sqlcgen.SetMessagesLocalFlagByDedupeParams{
-			AccountID: msg.AccountID, DedupeKey: msg.DedupeKey, LocalFlag: *marked,
-		}); err != nil {
-			return sqlcgen.Message{}, fmt.Errorf("update mark: %w", err)
+		copies, err := q.GetMessagesByDedupe(ctx, sqlcgen.GetMessagesByDedupeParams{AccountID: msg.AccountID, DedupeKey: msg.DedupeKey})
+		if err != nil {
+			return err
 		}
-		msg.LocalFlag = *marked
-		if *marked && s.content != nil {
-			msgID := msg.ID
-			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-				defer cancel()
-				if _, err := s.content.Body(ctx, msg, false); err != nil {
-					s.logger.Warn("cache marked message body", "message", msgID, "error", err)
-					retryCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-					defer stop()
-					s.reportMarkFailure(retryCtx, msg.AccountID, msgID, err)
-					if retryErr := s.store.EnqueueBodies(retryCtx, []uuid.UUID{msgID}); retryErr != nil {
-						s.logger.Warn("queue mark retry", "error", retryErr)
+		for _, row := range copies {
+			if unread != nil {
+				if err := updateReadState(ctx, q, acct, row, !*unread); err != nil {
+					return err
+				}
+			}
+			if marked != nil {
+				if !*marked && row.PreservedAt != nil {
+					return ErrPreserved
+				}
+				if err := q.SetMessageLocalFlag(ctx, sqlcgen.SetMessageLocalFlagParams{ID: row.ID, LocalFlag: *marked}); err != nil {
+					return err
+				}
+				if *marked && acct.DeletedAt == nil && (row.RawSha256 == "" || row.AttachmentsState != "cached" || !s.archives.HasBlob(row.RawSha256)) {
+					if err := q.QueueMarkedBody(ctx, row.ID); err != nil {
+						return err
 					}
 				}
-			}()
+			}
+			if _, err := q.EnqueueSearchJob(ctx, sqlcgen.EnqueueSearchJobParams{ID: uuid.MustParse(platform.NewID()), MessageID: row.ID, Op: "index"}); err != nil {
+				return err
+			}
 		}
+		updated, err := q.GetMessage(ctx, id)
+		if err != nil {
+			return err
+		}
+		if updated.DedupeKey != msg.DedupeKey {
+			return ErrNotFound
+		}
+		msg = updated
+		return nil
+	})
+	if err != nil {
+		return sqlcgen.Message{}, fmt.Errorf("update message flags: %w", err)
 	}
-	msg.UpdatedAt = time.Now().UTC()
+	if unread != nil {
+		s.refreshDedupeMailboxCounts(ctx, msg)
+	}
 	s.publishMessage(msg)
 	return msg, nil
+}
+
+func updateReadState(ctx context.Context, q *sqlcgen.Queries, acct sqlcgen.Account, row sqlcgen.Message, read bool) error {
+	flags := toggleFlag(row.Flags, "\\Seen", read)
+	if err := q.UpdateMessageFlags(ctx, sqlcgen.UpdateMessageFlagsParams{ID: row.ID, Flags: flags, Keywords: row.Keywords}); err != nil {
+		return err
+	}
+	if acct.DeletedAt != nil || acct.ReceiveProtocol != "imap" || row.PreservedAt != nil || row.Uid == nil {
+		return nil
+	}
+	mb, err := q.GetMailbox(ctx, row.MailboxID)
+	if err != nil {
+		return err
+	}
+	if mb.Role == "sent" || mb.LocalOnly || mb.SyncMode == "pull" {
+		return nil
+	}
+	payload, _ := json.Marshal(map[string]any{"add": read, "flags": []string{"\\Seen"}})
+	_, err = q.EnqueuePendingOp(ctx, sqlcgen.EnqueuePendingOpParams{
+		ID: uuid.MustParse(platform.NewID()), AccountID: row.AccountID, MailboxID: &row.MailboxID,
+		MessageID: &row.ID, Uid: row.Uid, Kind: "flags", Payload: payload,
+	})
+	return err
 }
 
 // Move relocates a message locally and queues the IMAP operation.
@@ -649,23 +649,6 @@ func nullableTime(t time.Time) *time.Time {
 		return nil
 	}
 	return &t
-}
-
-func (s *Service) reportMarkFailure(ctx context.Context, accountID, messageID uuid.UUID, cause error) {
-	now := time.Now().UTC()
-	task, err := s.store.UpsertTask(ctx, sqlcgen.UpsertTaskParams{
-		ID: uuid.MustParse(platform.NewID()), Type: "mark_cache", AccountID: &accountID,
-		Status: "failed", Unit: "messages", Message: "caching marked mail", StartedAt: &now,
-	})
-	if err != nil {
-		return
-	}
-	_ = s.store.FailTask(ctx, sqlcgen.FailTaskParams{ID: task.ID, Error: cause.Error()})
-	s.hub.Publish("task.updated", map[string]any{
-		"taskId": task.ID.String(), "type": "mark_cache", "accountId": accountID.String(),
-		"status": "failed", "done": 0, "total": 1, "unit": "messages",
-		"error": cause.Error(), "messageId": messageID.String(),
-	})
 }
 
 func messageFromRoleRow(row sqlcgen.ListMessagesByRoleRow) sqlcgen.Message {

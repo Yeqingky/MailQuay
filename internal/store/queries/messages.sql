@@ -114,9 +114,6 @@ UPDATE messages SET flags = $2, keywords = $3, modseq = COALESCE($4, modseq), up
 -- name: SetMessageLocalFlag :exec
 UPDATE messages SET local_flag = $2, updated_at = now() WHERE id = $1;
 
--- name: SetMessagesLocalFlagByDedupe :exec
-UPDATE messages SET local_flag = $3, updated_at = now() WHERE account_id = $1 AND dedupe_key = $2;
-
 -- name: SetMessagePreservedAt :exec
 UPDATE messages SET preserved_at = $2, updated_at = now() WHERE id = $1;
 

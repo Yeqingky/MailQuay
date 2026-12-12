@@ -160,4 +160,52 @@ func TestIMAPMarkReadUpdatesMailboxCounts(t *testing.T) {
 	if err := st.Pool().QueryRow(ctx, `SELECT count(*) FILTER(WHERE 'keep'=ANY(keywords) AND flags @> ARRAY['\Answered','\Seen']),(SELECT count(*) FROM pending_ops WHERE kind='flags'),(SELECT count(*) FROM search_jobs) FROM messages`).Scan(&copies, &ops, &jobs); err != nil || copies != 1 || ops != 2 || jobs != 2 {
 		t.Fatalf("preserved copy flags=%d remote operations=%d index jobs=%d err=%v", copies, ops, jobs, err)
 	}
+	if _, err := st.Pool().Exec(ctx, `DELETE FROM search_jobs`); err != nil {
+		t.Fatal(err)
+	}
+	mark := true
+	if _, err := messages.Update(ctx, rows[0].ID, nil, &mark); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Pool().QueryRow(ctx, `SELECT count(*) FROM body_jobs`).Scan(&jobs); err != nil || jobs != 2 {
+		t.Fatalf("marked jobs=%d err=%v", jobs, err)
+	}
+
+	if err := st.Pool().QueryRow(ctx, `SELECT count(*) FROM search_jobs`).Scan(&jobs); err != nil || jobs != 2 {
+		t.Fatalf("marked index jobs=%d err=%v", jobs, err)
+	}
+
+	// Force the marked cache write to fail even when normal sync is disabled.
+	if _, err := st.Pool().Exec(ctx, `UPDATE accounts SET sync_enabled=false, download_scope='headers'; ALTER TABLE messages ADD CONSTRAINT reject_cache CHECK (raw_sha256='')`); err != nil {
+		t.Fatal(err)
+	}
+	syncer.Start(ctx)
+	defer syncer.Stop()
+	poll := time.NewTicker(20 * time.Millisecond)
+	defer poll.Stop()
+	for _, status := range []string{"failed", "completed"} {
+		for {
+			task, err := st.GetTask(ctx, rows[0].ID)
+			if err == nil && task.Type == "mark_cache" && task.Status == status {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatalf("waiting for mark cache %s: %v", status, err)
+			case <-poll.C:
+			}
+		}
+		if status == "failed" {
+			if _, err := st.Pool().Exec(ctx, `ALTER TABLE messages DROP CONSTRAINT reject_cache`); err != nil {
+				t.Fatal(err)
+			}
+			if queued, err := syncer.RetryMarkedBody(ctx, rows[0].ID); err != nil || !queued {
+				t.Fatalf("retry=%v err=%v", queued, err)
+			}
+		}
+	}
+	cached, err := st.GetMessage(ctx, rows[0].ID)
+	if err != nil || cached.AttachmentsState != "cached" || !blobs.HasBlob(cached.RawSha256) {
+		t.Fatalf("marked message incomplete: %v", err)
+	}
 }

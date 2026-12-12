@@ -116,6 +116,18 @@ func (s *Server) RetryTask(w http.ResponseWriter, r *http.Request, id openapiUUI
 		}
 		w.WriteHeader(http.StatusAccepted)
 		return
+	case "mark_cache":
+		queued, err := s.sync.RetryMarkedBody(r.Context(), taskID)
+		if err != nil {
+			s.internal(w, r, err)
+			return
+		}
+		if !queued {
+			s.error(w, r, http.StatusConflict, "not_retryable", "Marked message unavailable.")
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+		return
 	case "account_purge":
 		if task.AccountID == nil || s.accounts.OnDeleted == nil {
 			s.error(w, r, http.StatusConflict, "not_retryable", "Cleanup unavailable.")
