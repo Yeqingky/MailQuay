@@ -100,6 +100,14 @@ func (s *Service) dispatch(ctx context.Context, sem chan struct{}, wg *sync.Wait
 }
 
 func (s *Service) sendOne(ctx context.Context, outbox sqlcgen.Outbox) {
+	if outbox.Submission == "accepted" {
+		if err := s.restoreSentCopy(ctx, outbox); err != nil {
+			s.finish(ctx, outbox, "copy_failed", err.Error())
+			return
+		}
+		s.finish(ctx, outbox, "sent", "")
+		return
+	}
 	if outbox.Submission != "ready" {
 		s.reconcileSubmission(ctx, outbox)
 		return
@@ -186,12 +194,34 @@ func (s *Service) advanceSubmission(ctx context.Context, row sqlcgen.Outbox, pha
 	return nil
 }
 
+func (s *Service) restoreSentCopy(ctx context.Context, row sqlcgen.Outbox) error {
+	acct, err := s.accounts.Get(ctx, row.AccountID)
+	if err != nil {
+		return err
+	}
+	if acct.ReceiveProtocol == "imap" {
+		if !needsSentCopy(acct) {
+			return nil
+		}
+	} else {
+		exists, err := s.store.HasLocalSentCopy(ctx, sqlcgen.HasLocalSentCopyParams{AccountID: acct.ID, MessageIDHeader: row.MessageIDHeader})
+		if err != nil || exists {
+			return err
+		}
+	}
+	draft, err := s.store.GetDraft(ctx, row.DraftID)
+	if err != nil {
+		return err
+	}
+	raw, err := s.buildDraftMIME(ctx, acct, draft, row.MessageIDHeader)
+	if err != nil {
+		return err
+	}
+	return s.storeSentCopy(ctx, acct, draft, row.MessageIDHeader, raw)
+}
+
 func (s *Service) reconcileSubmission(ctx context.Context, row sqlcgen.Outbox) {
 	acct, err := s.accounts.Get(ctx, row.AccountID)
-	if err == nil && row.Submission == "accepted" && acct.ReceiveProtocol == "imap" && !needsSentCopy(acct) {
-		s.finish(ctx, row, "sent", "")
-		return
-	}
 	found := false
 	if err == nil && acct.ReceiveProtocol == "imap" {
 		mb, mbErr := s.store.GetMailboxByRole(ctx, sqlcgen.GetMailboxByRoleParams{AccountID: acct.ID, Role: "sent"})
@@ -212,8 +242,6 @@ func (s *Service) reconcileSubmission(ctx context.Context, row sqlcgen.Outbox) {
 	switch {
 	case found && err == nil:
 		s.finish(ctx, row, "sent", "")
-	case row.Submission == "accepted":
-		s.finish(ctx, row, "copy_failed", "SMTP accepted the message. Check the sent copy.")
 	default:
 		s.finish(ctx, row, "failed", "Delivery uncertain. Check Sent before retrying.")
 	}
@@ -273,29 +301,22 @@ func (s *Service) finish(parent context.Context, row sqlcgen.Outbox, status, det
 }
 
 func (s *Service) reportTask(ctx context.Context, outbox sqlcgen.Outbox, status, errText string) {
-	task, err := s.store.UpsertTask(ctx, sqlcgen.UpsertTaskParams{
-		ID: uuid.MustParse(platform.NewID()), Type: "outbox_send", AccountID: &outbox.AccountID,
-		Status: "running", Done: 0, Total: 1, Unit: "messages", Message: "sending mail", StartedAt: ptrTime(time.Now().UTC()),
-	})
-	if err != nil {
+	message := "sending mail"
+	if outbox.Status == "copy_failed" {
+		message = "saving sent copy"
+	}
+	if err := s.store.RecordDeliveryTask(ctx, sqlcgen.RecordDeliveryTaskParams{ID: outbox.ID, AccountID: &outbox.AccountID, Status: status, Message: message, Error: errText}); err != nil {
+		s.logger.Warn("record delivery task", "outbox", outbox.ID, "error", err)
 		return
 	}
-	payload := map[string]any{
-		"taskId": task.ID.String(), "type": "outbox_send", "accountId": outbox.AccountID.String(),
-		"status": status, "done": task.Done, "total": 1, "unit": "messages",
+	done := 0
+	if status == "completed" {
+		done = 1
 	}
-	switch status {
-	case "failed":
-		_ = s.store.FailTask(ctx, sqlcgen.FailTaskParams{ID: task.ID, Error: errText})
-		payload["error"] = errText
-	case "completed":
-		_ = s.store.CompleteTask(ctx, task.ID)
-	default:
-		_ = s.store.UpdateTaskProgress(ctx, sqlcgen.UpdateTaskProgressParams{ID: task.ID, Done: 1, Total: 1, Message: "sending mail"})
-	}
+	payload := map[string]any{"taskId": outbox.ID.String(), "type": "outbox_send", "accountId": outbox.AccountID.String(), "status": status, "done": done, "total": 1, "unit": "messages", "error": errText, "message": message}
 	s.hub.Publish("task.updated", payload)
 	if status == "completed" {
-		s.hub.Publish("task.removed", map[string]any{"taskId": task.ID.String()})
+		s.hub.Publish("task.removed", map[string]any{"taskId": outbox.ID.String()})
 	}
 }
 
@@ -512,8 +533,6 @@ func uniqueStrings(values []string) []string {
 	}
 	return out
 }
-
-func ptrTime(t time.Time) *time.Time { return &t }
 
 func deref(v *string) string {
 	if v == nil {

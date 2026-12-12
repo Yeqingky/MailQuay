@@ -475,6 +475,29 @@ func TestHTTPAuthAndAccountFlow(t *testing.T) {
 	if retried != "pending" {
 		t.Fatalf("retried outbox status = %q, want pending", retried)
 	}
+	// A copy failure must never retry another delivery on the same account.
+	var copyID, otherID string
+	for _, row := range []struct {
+		status, phase string
+		id            *string
+	}{{"copy_failed", "accepted", &copyID}, {"failed", "ready", &otherID}} {
+		if err := conn.QueryRow(ctx, `WITH d AS (INSERT INTO drafts(id,account_id,status) VALUES(gen_random_uuid(),$1,$2) RETURNING id)
+        INSERT INTO outbox(id,account_id,draft_id,message_id_header,status,submission) SELECT gen_random_uuid(),$1,id,'<sample@example.invalid>',$2,$3 FROM d RETURNING id`, account["id"], row.status, row.phase).Scan(row.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := conn.Exec(ctx, `INSERT INTO tasks(id,type,account_id,status) VALUES($1,'outbox_send',$2,'failed')`, copyID, account["id"]); err != nil {
+		t.Fatal(err)
+	}
+	resp = postJSON(t, client, base+"/tasks/"+copyID+"/retry", nil, csrf)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatal(resp.StatusCode)
+	}
+	var copyState, otherState string
+	if err := conn.QueryRow(ctx, `SELECT c.status||'/'||c.submission,o.status FROM outbox c,outbox o WHERE c.id=$1 AND o.id=$2`, copyID, otherID).Scan(&copyState, &otherState); err != nil || copyState != "pending/accepted" || otherState != "failed" {
+		t.Fatalf("retry copy=%s other=%s err=%v", copyState, otherState, err)
+	}
 	// Batch requests are bounded and never echo internal error text.
 	tooMany := make([]string, 201)
 	for i := range tooMany {

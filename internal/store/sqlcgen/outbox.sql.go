@@ -32,7 +32,7 @@ func (q *Queries) AdvanceSubmission(ctx context.Context, arg AdvanceSubmissionPa
 }
 
 const cancelOutbox = `-- name: CancelOutbox :execrows
-UPDATE outbox SET status = 'cancelled', updated_at = now() WHERE id = $1 AND status IN ('scheduled', 'pending', 'failed')
+UPDATE outbox SET status = 'cancelled', updated_at = now() WHERE id = $1 AND submission <> 'accepted' AND status IN ('scheduled', 'pending', 'failed')
 `
 
 func (q *Queries) CancelOutbox(ctx context.Context, id uuid.UUID) (int64, error) {
@@ -256,6 +256,23 @@ func (q *Queries) GetOutbox(ctx context.Context, id uuid.UUID) (Outbox, error) {
 	return i, err
 }
 
+const hasLocalSentCopy = `-- name: HasLocalSentCopy :one
+SELECT EXISTS(SELECT 1 FROM messages m JOIN mailboxes mb ON mb.id=m.mailbox_id
+    WHERE m.account_id=$1 AND mb.role='sent' AND m.message_id_header=$2)
+`
+
+type HasLocalSentCopyParams struct {
+	AccountID       uuid.UUID `json:"account_id"`
+	MessageIDHeader string    `json:"message_id_header"`
+}
+
+func (q *Queries) HasLocalSentCopy(ctx context.Context, arg HasLocalSentCopyParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasLocalSentCopy, arg.AccountID, arg.MessageIDHeader)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const listOutbox = `-- name: ListOutbox :many
 SELECT id, account_id, draft_id, message_id_header, status, scheduled_at, attempts, next_attempt_at, lease_until, last_error, sent_at, created_at, updated_at, submission FROM outbox WHERE status IN ('scheduled', 'pending', 'sending', 'failed', 'copy_failed')
 ORDER BY COALESCE(scheduled_at, created_at), created_at
@@ -331,7 +348,7 @@ func (q *Queries) LockOutboxClaims(ctx context.Context) error {
 
 const rescheduleOutbox = `-- name: RescheduleOutbox :one
 UPDATE outbox SET scheduled_at = $2, status = 'scheduled', next_attempt_at = $2, updated_at = now()
-WHERE id = $1 AND status IN ('scheduled', 'pending', 'failed')
+WHERE id = $1 AND submission <> 'accepted' AND status IN ('scheduled', 'pending', 'failed')
 RETURNING id, account_id, draft_id, message_id_header, status, scheduled_at, attempts, next_attempt_at, lease_until, last_error, sent_at, created_at, updated_at, submission
 `
 
@@ -360,6 +377,25 @@ func (q *Queries) RescheduleOutbox(ctx context.Context, arg RescheduleOutboxPara
 		&i.Submission,
 	)
 	return i, err
+}
+
+const retryDeliveryTask = `-- name: RetryDeliveryTask :execrows
+UPDATE outbox SET status='pending', next_attempt_at=now(), last_error='', updated_at=now(),
+    submission=CASE WHEN status='copy_failed' THEN 'accepted' ELSE 'ready' END
+WHERE id=$1 AND account_id=$2 AND (status='failed' OR (status='copy_failed' AND submission='accepted'))
+`
+
+type RetryDeliveryTaskParams struct {
+	ID        uuid.UUID `json:"id"`
+	AccountID uuid.UUID `json:"account_id"`
+}
+
+func (q *Queries) RetryDeliveryTask(ctx context.Context, arg RetryDeliveryTaskParams) (int64, error) {
+	result, err := q.db.Exec(ctx, retryDeliveryTask, arg.ID, arg.AccountID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const retryOutbox = `-- name: RetryOutbox :execrows

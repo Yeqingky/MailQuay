@@ -15,7 +15,6 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { fetchMailboxTree } from '@/features/mailboxes/api';
-import { fetchOutbox, retryOutbox } from '@/features/compose/outbox-api';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -87,17 +86,8 @@ function TaskMenu({ task, label }: { task: Task; label: string }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const message = useErrorMessage();
-  const outbox = useQuery({
-    queryKey: ['outbox', 'list'],
-    queryFn: fetchOutbox,
-    enabled: task.type === 'outbox_send' || task.type === 'send',
-  });
-  const matchingOutbox = outbox.data?.find(
-    (item) => item.status === 'failed' && (!task.accountId || item.accountId === task.accountId),
-  );
-
   const retry = useMutation({
-    mutationFn: () => (matchingOutbox ? retryOutbox(matchingOutbox.id) : retryTask(task.id)),
+    mutationFn: () => retryTask(task.id),
     onSuccess: () => {
       toast(t('tasks.retried'));
       void queryClient.invalidateQueries({ queryKey: ['outbox'] });

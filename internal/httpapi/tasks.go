@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/Yeqingky/MailQuay/internal/compose"
 	"github.com/Yeqingky/MailQuay/internal/httpapi/oapi"
 	"github.com/Yeqingky/MailQuay/internal/search"
 	"github.com/Yeqingky/MailQuay/internal/store/sqlcgen"
@@ -101,20 +102,20 @@ func (s *Server) RetryTask(w http.ResponseWriter, r *http.Request, id openapiUUI
 	}
 	switch task.Type {
 	case "outbox_send":
-		rows, err := s.compose.ListOutbox(r.Context())
-		if err != nil {
+		if task.AccountID == nil {
+			s.error(w, r, http.StatusConflict, "not_retryable", "Delivery unavailable.")
+			return
+		}
+		if err := s.compose.RetryDeliveryTask(r.Context(), taskID, *task.AccountID); err != nil {
+			if errors.Is(err, compose.ErrNotRetryable) {
+				s.error(w, r, http.StatusConflict, "not_retryable", "Delivery unavailable.")
+				return
+			}
 			s.internal(w, r, err)
 			return
 		}
-		for _, row := range rows {
-			if row.Status != "failed" && row.Status != "pending" {
-				continue
-			}
-			if task.AccountID != nil && row.AccountID != *task.AccountID {
-				continue
-			}
-			_ = s.compose.Retry(r.Context(), row.ID)
-		}
+		w.WriteHeader(http.StatusAccepted)
+		return
 	case "account_purge":
 		if task.AccountID != nil {
 			if _, err := s.accounts.Get(r.Context(), *task.AccountID); err == nil {

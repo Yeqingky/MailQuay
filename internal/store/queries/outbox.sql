@@ -68,11 +68,11 @@ WHERE id = $1 AND status = 'failed';
 SELECT status FROM outbox WHERE draft_id=$1 ORDER BY id FOR UPDATE;
 
 -- name: CancelOutbox :execrows
-UPDATE outbox SET status = 'cancelled', updated_at = now() WHERE id = $1 AND status IN ('scheduled', 'pending', 'failed');
+UPDATE outbox SET status = 'cancelled', updated_at = now() WHERE id = $1 AND submission <> 'accepted' AND status IN ('scheduled', 'pending', 'failed');
 
 -- name: RescheduleOutbox :one
 UPDATE outbox SET scheduled_at = $2, status = 'scheduled', next_attempt_at = $2, updated_at = now()
-WHERE id = $1 AND status IN ('scheduled', 'pending', 'failed')
+WHERE id = $1 AND submission <> 'accepted' AND status IN ('scheduled', 'pending', 'failed')
 RETURNING *;
 
 -- name: DeleteOutboxByDraft :exec
@@ -80,3 +80,12 @@ DELETE FROM outbox WHERE draft_id = $1 AND status IN ('scheduled', 'pending', 'f
 
 -- name: LockOutboxClaims :exec
 SELECT pg_advisory_xact_lock(hashtext('mailquay.outbox.claim'));
+
+-- name: RetryDeliveryTask :execrows
+UPDATE outbox SET status='pending', next_attempt_at=now(), last_error='', updated_at=now(),
+    submission=CASE WHEN status='copy_failed' THEN 'accepted' ELSE 'ready' END
+WHERE id=$1 AND account_id=$2 AND (status='failed' OR (status='copy_failed' AND submission='accepted'));
+
+-- name: HasLocalSentCopy :one
+SELECT EXISTS(SELECT 1 FROM messages m JOIN mailboxes mb ON mb.id=m.mailbox_id
+    WHERE m.account_id=$1 AND mb.role='sent' AND m.message_id_header=$2);

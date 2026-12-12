@@ -397,5 +397,53 @@ func TestOutboxSendsSMTPAndMarksDraft(t *testing.T) {
 				t.Fatalf("got %d copies, want %d (%v)", len(uids), i, err)
 			}
 		}
+		// SMTP accepts the message while the Sent folder is unavailable.
+		if _, err := st.Pool().Exec(ctx, `UPDATE mailboxes SET role='custom' WHERE account_id=$1 AND role='sent'`, copyAcct.ID); err != nil {
+			t.Fatal(err)
+		}
+		d, err := composer.Create(ctx, compose.DraftInput{AccountID: copyAcct.ID, To: []string{"recipient@example.invalid"}, Subject: "restore"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		item, err := composer.Send(ctx, compose.SendInput{DraftID: d.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := composer.SendNow(ctx, item.ID); err != nil {
+			t.Fatal(err)
+		}
+		failed, err := st.GetOutbox(ctx, item.ID)
+		if err != nil || failed.Status != "copy_failed" || failed.Submission != "accepted" {
+			t.Fatalf("copy status=%s err=%v", failed.Status, err)
+		}
+		task, err := st.GetTask(ctx, item.ID)
+		if err != nil || task.Status != "failed" {
+			t.Fatalf("copy task=%s err=%v", task.Status, err)
+		}
+		if _, err := st.Pool().Exec(ctx, `UPDATE mailboxes SET role='sent' WHERE account_id=$1 AND path='Sent'`, copyAcct.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := composer.RetryDeliveryTask(ctx, task.ID, copyAcct.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := composer.SendNow(ctx, item.ID); err != nil {
+			t.Fatal(err)
+		}
+		restored, err := st.GetOutbox(ctx, item.ID)
+		if err != nil || restored.Status != "sent" {
+			t.Fatalf("restored=%s err=%v", restored.Status, err)
+		}
+		if _, err := client.Select(ctx, "Sent"); err != nil {
+			t.Fatal(err)
+		}
+		if found, err := client.HasMessageID(ctx, item.MessageIDHeader); err != nil || !found {
+			t.Fatalf("restored copy missing: %v", err)
+		}
+		sink.mu.Lock()
+		defer sink.mu.Unlock()
+		if len(sink.raw) != 5 {
+			t.Fatalf("SMTP received %d messages, expected 5", len(sink.raw))
+		}
+
 	})
 }

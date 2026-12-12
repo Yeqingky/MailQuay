@@ -210,6 +210,33 @@ func (q *Queries) PurgeExpiredTasks(ctx context.Context) error {
 	return err
 }
 
+const recordDeliveryTask = `-- name: RecordDeliveryTask :exec
+INSERT INTO tasks (id,type,account_id,status,done,total,unit,message,error,started_at,completed_at)
+VALUES ($1,'outbox_send',$2,$3,CASE WHEN $3='completed' THEN 1 ELSE 0 END,1,'messages',$4,$5,now(),
+    CASE WHEN $3='running' THEN NULL ELSE now() END)
+ON CONFLICT (id) DO UPDATE SET status=excluded.status,done=excluded.done,message=excluded.message,
+    error=excluded.error,completed_at=excluded.completed_at,dismissed_at=NULL,updated_at=now()
+`
+
+type RecordDeliveryTaskParams struct {
+	ID        uuid.UUID  `json:"id"`
+	AccountID *uuid.UUID `json:"account_id"`
+	Status    string     `json:"status"`
+	Message   string     `json:"message"`
+	Error     string     `json:"error"`
+}
+
+func (q *Queries) RecordDeliveryTask(ctx context.Context, arg RecordDeliveryTaskParams) error {
+	_, err := q.db.Exec(ctx, recordDeliveryTask,
+		arg.ID,
+		arg.AccountID,
+		arg.Status,
+		arg.Message,
+		arg.Error,
+	)
+	return err
+}
+
 const restartFailedTask = `-- name: RestartFailedTask :one
 UPDATE tasks SET status = 'running', done = $1, total = $2,
     message = $3, error = '', started_at = $4,

@@ -349,10 +349,10 @@ sequenceDiagram
 - 附件从 blob 流式读取, 不整体载入内存.
 - 默认要求 TLS. `none` 只允许显式配置, 并在界面标注风险.
 - 成功响应 `250` 后, 按账号的 `sent_copy_mode` 处理副本: `auto` 对已知自动保存的 SMTP 主机 (含 smtp.qq.com、smtp.163.com) 交给服务商, 其他主机等待 2 秒后在 Sent 按 Message-ID 查询, 缺失才 `APPEND`. `append` 立即查重后补存, `none` 不写副本; POP3 账号只写本地 Sent.
-- SMTP 已接受但 Sent 副本写入失败时, 草稿标记 `copy_failed`, outbox 标记 `copy_failed`, 在任务中心提示用户手动重试副本; 不重新发送邮件.
+- SMTP 已接受但 Sent 副本写入失败时, 草稿标记 `copy_failed`, outbox 标记 `copy_failed`, 任务中心以发件记录 ID 精确重试。补存时保留 `accepted`，核对相同 Message-ID 后只补缺失的副本，连接中断后重新选择当前 Sent 文件夹并按 Message-ID 对账。
 - 重试采用指数退避, 次数由设置 `send_retry_limit` 控制, 默认 3 次. 认证失败, 收件人拒绝等永久错误直接进入 `failed`, 草稿保持可编辑, 由任务中心展示原因.
 - 编辑、删除、取消和发送完成按草稿、发件队列的顺序加锁。任务领取后编辑、删除和取消返回 `409`，取消成功时在同一事务恢复草稿为可编辑状态。
-- 立即发送和后台调度通过同一 PostgreSQL 事务锁领取任务，提交后各账号并行投递。发件任务按空闲位置领取, 租约 6 分钟, 用 attempts 隔离过期 worker. DATA 结束前持久化 submission=uncertain, SMTP 接受后写入 accepted, 两次均续租. 租约过期时仅 ready 自动重发. 结果不明时按 Message-ID 检查 Sent, 无法确认则标为 failed 并提示人工核对. 已确认接收的邮件只核对副本, 缺少所需副本时标为 copy_failed.
+- 立即发送和后台调度通过同一 PostgreSQL 事务锁领取任务，提交后各账号并行投递。发件任务按空闲位置领取, 租约 6 分钟, 用 attempts 隔离过期 worker. DATA 结束前持久化 submission=uncertain, SMTP 接受后写入 accepted, 两次均续租. 租约过期时仅 ready 自动重发. 结果不明时按 Message-ID 检查 Sent, 无法确认则标为 failed 并提示人工核对. 已确认接收的邮件仅核对和补存副本，失败时进入 `copy_failed`。
 - 投递语义是至少一次. 进程在收到 `250` 后崩溃仍可能造成重复发送, 不做静默去重; 界面在重试前提示.
 
 ### 4.4 一致性模型

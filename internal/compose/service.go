@@ -387,6 +387,27 @@ func (s *Service) Retry(ctx context.Context, id uuid.UUID) error {
 	return nil
 }
 
+// RetryDeliveryTask targets only the delivery that produced this failure.
+// A copy failure keeps its accepted phase through every subsequent claim.
+func (s *Service) RetryDeliveryTask(ctx context.Context, id, accountID uuid.UUID) error {
+	err := s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
+		n, err := q.RetryDeliveryTask(ctx, sqlcgen.RetryDeliveryTaskParams{ID: id, AccountID: accountID})
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return ErrNotRetryable
+		}
+		return q.DismissTask(ctx, id)
+	})
+	if err != nil {
+		return err
+	}
+	s.hub.Publish("task.removed", map[string]any{"taskId": id.String()})
+	s.triggerWorker(id)
+	return nil
+}
+
 // Cancel stops a pending or scheduled send while keeping the draft.
 func (s *Service) Cancel(ctx context.Context, id uuid.UUID) error {
 	outbox, err := s.store.GetOutbox(ctx, id)
