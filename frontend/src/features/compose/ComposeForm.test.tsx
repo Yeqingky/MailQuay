@@ -45,3 +45,23 @@ it('keeps the editable DOM and recent input when an earlier save completes', asy
   await act(() => vi.advanceTimersByTimeAsync(2000));
   expect(updateDraft).toHaveBeenCalledWith('d', expect.objectContaining({bodyHtml: '<p>latest</p>', revision: 1}));
 });
+
+it('includes the quoted original in HTML and prefixes each plain-text line', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+  client.setQueryData(accountKeys.list, [{ id: 'a', name: 'Sender', email: 'a@example.com' }]);
+  client.setQueryData(settingsKeys.detail, { timezone: 'UTC' });
+  const original = { accountId: 'a', from: { email: 'bob@example.com' }, subject: 'Topic', receivedAt: new Date().toISOString() };
+  const { container } = render(
+    <MemoryRouter><QueryClientProvider client={client}>
+      <ComposeForm seed={{ mode: 'reply', message: original as import('@/lib/api/client').Schemas['MessageDetail'], messageBodyText: 'one\ntwo' }} variant="overlay" onClose={vi.fn()} />
+    </QueryClientProvider></MemoryRouter>,
+  );
+  await waitFor(() => expect(container.querySelector('blockquote')).toHaveTextContent('one two'));
+  vi.useFakeTimers();
+  vi.mocked(createDraft).mockResolvedValue({ id: 'reply', revision: 1, updatedAt: new Date().toISOString() } as Draft);
+  fireEvent.input(container.querySelector('[contenteditable="true"]')!);
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  expect(createDraft).toHaveBeenLastCalledWith(expect.objectContaining({
+    subject: 'Re: Topic', bodyHtml: expect.stringContaining('<blockquote>'), bodyText: expect.stringContaining('> one\n> two'),
+  }));
+});

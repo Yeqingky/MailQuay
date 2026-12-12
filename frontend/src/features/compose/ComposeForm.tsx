@@ -91,6 +91,23 @@ function uniqueEmails(values: string[]): string[] {
   return result;
 }
 
+function editorText(editor: HTMLElement | null): string {
+  if (!editor) return '';
+  let text = editor.innerText ?? editor.textContent ?? '';
+  // Work backwards to avoid matching the user's own copy of a quoted sentence.
+  let end = text.length;
+  for (const quote of [...editor.querySelectorAll(':scope > blockquote')].reverse()) {
+    const original = (quote as HTMLElement).innerText ?? quote.textContent ?? '';
+    if (!original) continue;
+    const start = text.lastIndexOf(original, end - original.length);
+    if (start < 0) continue;
+    const prefixed = original.replace(/^/gm, '> ');
+    text = text.slice(0, start) + prefixed + text.slice(start + original.length);
+    end = start;
+  }
+  return text;
+}
+
 function quoteFromSeed(
   seed: ComposeSeed,
   locale: string,
@@ -241,7 +258,7 @@ export function ComposeForm({
       cc: parseRecipientInput(cc),
       bcc: parseRecipientInput(bcc),
       subject,
-      bodyText: editorRef.current?.innerText ?? '',
+      bodyText: editorText(editorRef.current),
       bodyHtml: sanitizeDraftHtml(editorRef.current?.innerHTML ?? ''),
       attachmentIds: attachments.map((attachment) => attachment.id),
     };
