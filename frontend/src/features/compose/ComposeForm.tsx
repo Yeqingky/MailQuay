@@ -476,7 +476,9 @@ export function ComposeForm({
   const selectSender = (next: Sender) => {
     rememberSender(next);
     setSender(next);
-    setReplyTo(senderReplyTo(next));
+    if (!sender || !replyTo.trim() || replyTo.trim() === senderReplyTo(sender)) {
+      setReplyTo(senderReplyTo(next));
+    }
     touch();
   };
 
