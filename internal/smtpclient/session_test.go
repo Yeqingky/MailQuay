@@ -235,3 +235,26 @@ func TestSessionReconnectsAfterIdleTimeout(t *testing.T) {
 		t.Fatalf("connections = %d, want 2", backend.connections)
 	}
 }
+
+func TestSessionRedialsImmediatelyAfterDisconnect(t *testing.T) {
+	backend := &testBackend{}
+	cfg := testConfig(startTestServer(t, backend))
+	session := NewSession()
+	defer session.Close()
+	send := func() {
+		t.Helper()
+		if err := session.Send(t.Context(), cfg, "alice@example.com", []string{"bob@example.com"}, []byte("Subject: test\r\n\r\nbody\r\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send()
+	if err := session.conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	send()
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	if backend.messages != 2 || backend.connections != 2 {
+		t.Fatalf("messages=%d connections=%d", backend.messages, backend.connections)
+	}
+}

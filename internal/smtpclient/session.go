@@ -13,8 +13,6 @@ import (
 const (
 	// SessionIdleTimeout closes a reused connection after five idle minutes.
 	SessionIdleTimeout = 5 * time.Minute
-	// sessionPingAfter checks a reused connection before the next message.
-	sessionPingAfter = 30 * time.Second
 	// sessionMaxMessages recycles a connection after a bounded number of
 	// transactions, before provider-side message limits are hit.
 	sessionMaxMessages = 100
@@ -55,7 +53,7 @@ func (s *Session) Send(ctx context.Context, cfg Config, from string, recipients 
 	if s.client != nil && (s.cfg != cfg || time.Since(s.lastUsed) >= SessionIdleTimeout || s.sends >= sessionMaxMessages) {
 		s.dropLocked()
 	}
-	if s.client != nil && time.Since(s.lastUsed) >= sessionPingAfter {
+	if s.client != nil {
 		if err := s.noopLocked(ctx, timeout); err != nil {
 			s.dropLocked()
 		}
