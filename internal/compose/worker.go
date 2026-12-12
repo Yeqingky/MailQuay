@@ -67,8 +67,13 @@ func (s *Service) triggerWorker(id uuid.UUID) {
 }
 
 func (s *Service) dispatch(ctx context.Context, sem chan struct{}, wg *sync.WaitGroup) {
+	// Only the dispatcher takes slots. Workers can only increase availability.
+	available := cap(sem) - len(sem)
+	if available == 0 {
+		return
+	}
 	lease := time.Now().UTC().Add(outboxLease)
-	rows, err := s.store.ClaimDueOutbox(ctx, sqlcgen.ClaimDueOutboxParams{LeaseUntil: &lease, Limit: outboxDispatchLimit})
+	rows, err := s.store.ClaimDueOutbox(ctx, sqlcgen.ClaimDueOutboxParams{LeaseUntil: &lease, Limit: int32(available)})
 	if err != nil {
 		s.logger.Warn("claim outbox", "error", err)
 		return
@@ -82,7 +87,10 @@ func (s *Service) dispatch(ctx context.Context, sem chan struct{}, wg *sync.Wait
 		wg.Add(1)
 		go func(outbox sqlcgen.Outbox) {
 			defer wg.Done()
-			defer func() { <-sem }()
+			defer func() {
+				<-sem
+				s.triggerWorker(outbox.ID)
+			}()
 			sendCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 			defer cancel()
 			s.sendOne(sendCtx, outbox)
@@ -91,9 +99,6 @@ func (s *Service) dispatch(ctx context.Context, sem chan struct{}, wg *sync.Wait
 }
 
 func (s *Service) sendOne(ctx context.Context, outbox sqlcgen.Outbox) {
-	// Wake the dispatcher after this account's send finishes so the next
-	// queued message does not wait for the next tick.
-	defer s.triggerWorker(outbox.ID)
 	draft, err := s.store.GetDraft(ctx, outbox.DraftID)
 	if err != nil {
 		s.failPermanent(ctx, outbox, err)

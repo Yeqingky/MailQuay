@@ -20,3 +20,11 @@ func TestSMTPReplyClassification(t *testing.T) {
 		}
 	}
 }
+
+func TestDispatchWhenAllWorkersBusy(t *testing.T) {
+	// No database should be needed until a worker is available.
+	var service Service
+	sem := make(chan struct{}, 1)
+	sem <- struct{}{}
+	service.dispatch(t.Context(), sem, nil)
+}
