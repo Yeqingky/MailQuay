@@ -64,7 +64,7 @@ const EMPTY: MailFormState = {
   draftSyncMode: 'pull',
   draftPullIntervalSeconds: 60,
   draftPushDelaySeconds: 30,
-  composeWindowMode: 'in_app',
+  composeWindowMode: 'new_window',
   sendRetryLimit: 3,
 };
 

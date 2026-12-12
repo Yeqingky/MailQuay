@@ -1,16 +1,11 @@
 import { useCallback } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { useTranslation } from 'react-i18next';
-import { toast } from '@/components/ui/toast';
-import { fetchAccounts } from '@/features/accounts/api';
-import { createDraft } from '@/features/compose/draft-api';
 import { fetchSettings, settingsKeys } from '@/features/settings/api';
-import { useErrorMessage } from '@/hooks/useErrorMessage';
 import { useComposeStore, type ComposeSeed } from '@/stores/compose';
 
 export const COMPOSE_CHANNEL = 'mailquay-compose';
 export const WINDOW_NAME_PREFIX = 'mailquay-compose:';
-export const SEED_STORAGE_PREFIX = 'mailquay:compose-seed:';
+export const SEED_STORAGE_KEY = 'mailquay:compose-seed';
 const WINDOW_FEATURES = 'popup=yes,width=1040,height=780';
 
 export function draftWindowName(draftId: string): string {
@@ -30,14 +25,12 @@ function existingComposeWindowIsOpen(handle: Window): boolean {
 }
 
 export function useComposeLauncher() {
-  const { t } = useTranslation();
-  const message = useErrorMessage();
   const openCompose = useComposeStore((state) => state.openCompose);
   const settings = useQuery({ queryKey: settingsKeys.detail, queryFn: fetchSettings });
 
   const launch = useCallback(
-    async (seed: ComposeSeed = { mode: 'new' }) => {
-      const composeWindowMode = settings.data?.composeWindowMode ?? 'in_app';
+    (seed: ComposeSeed = { mode: 'new' }) => {
+      const composeWindowMode = settings.data?.composeWindowMode ?? 'new_window';
       if (composeWindowMode === 'in_app') {
         openCompose(seed);
         return;
@@ -60,42 +53,23 @@ export function useComposeLauncher() {
         return;
       }
 
-      // A popup must be opened synchronously from the click. The draft is
-      // created afterwards and then handed to this placeholder window.
-      const placeholderName = `${WINDOW_NAME_PREFIX}new:${Date.now()}`;
-      const opened = window.open('', placeholderName, WINDOW_FEATURES);
+      // Start synchronously in the click handler. The new window owns its
+      // session storage and creates a draft only after the first edit.
+      const opened = window.open('', '_blank', WINDOW_FEATURES);
       if (!opened) {
         openCompose(seed);
         return;
       }
       try {
-        const accounts = await fetchAccounts();
-        if (accounts.length === 0) {
-          opened.close();
-          toast(t('compose.noAccounts'), { variant: 'destructive' });
-          return;
-        }
-        const preferred = seed.accountId ?? seed.message?.accountId;
-        const account =
-          accounts.find((entry) => entry.id === preferred) ?? accounts[0];
-        const draft = await createDraft({
-          accountId: account.id,
-          subject: '',
-          bodyText: '',
-          bodyHtml: '',
-        });
-        if (seed.mode !== 'new' || seed.message) {
-          sessionStorage.setItem(`${SEED_STORAGE_PREFIX}${draft.id}`, JSON.stringify(seed));
-        }
-        opened.name = draftWindowName(draft.id);
+        opened.sessionStorage.setItem(SEED_STORAGE_KEY, JSON.stringify(seed));
         opened.location.assign('/compose');
         opened.focus();
-      } catch (error) {
+      } catch {
         opened.close();
-        toast(t('common.error'), { description: message(error), variant: 'destructive' });
+        openCompose(seed);
       }
     },
-    [message, openCompose, settings.data?.composeWindowMode, t],
+    [openCompose, settings.data?.composeWindowMode],
   );
 
   return { launch };

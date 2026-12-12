@@ -113,7 +113,7 @@ func Defaults() Values {
 		DraftSyncMode:                   "pull",
 		DraftPullIntervalSeconds:        60,
 		DraftPushDelaySeconds:           30,
-		ComposeWindowMode:               "in_app",
+		ComposeWindowMode:               "new_window",
 		SendRetryLimit:                  3,
 		NetworkAvatars:                  true,
 		GravatarAvatars:                 true,

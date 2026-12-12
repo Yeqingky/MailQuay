@@ -63,7 +63,7 @@ import {
 } from './senders';
 import { useDraftSaver } from './useDraftSaver';
 import { SenderPicker } from './SenderPicker';
-import { COMPOSE_CHANNEL, SEED_STORAGE_PREFIX, draftWindowName } from './useComposeLauncher';
+import { COMPOSE_CHANNEL, draftWindowName } from './useComposeLauncher';
 import { parseComposeChannelMessage } from './composeChannel';
 
 type ComposeMode = ComposeSeed['mode'];
@@ -179,29 +179,7 @@ export function ComposeForm({
   const queryClient = useQueryClient();
   const message = useErrorMessage();
 
-  const windowDraftId =
-    variant === 'page' && typeof window !== 'undefined'
-      ? window.name.startsWith('mailquay-compose:')
-        ? window.name.slice('mailquay-compose:'.length)
-        : undefined
-      : undefined;
-  const initialDraftId = seed.draftId ?? windowDraftId;
-  const [storedSeed] = useState<ComposeSeed | null>(() => {
-    if (!initialDraftId || typeof window === 'undefined') return null;
-    try {
-      const raw = sessionStorage.getItem(`${SEED_STORAGE_PREFIX}${initialDraftId}`);
-      if (!raw) return null;
-      sessionStorage.removeItem(`${SEED_STORAGE_PREFIX}${initialDraftId}`);
-      const parsed: unknown = JSON.parse(raw);
-      if (typeof parsed !== 'object' || parsed === null || !('mode' in parsed)) return null;
-      return parsed as ComposeSeed;
-    } catch {
-      return null;
-    }
-  });
-  const effectiveSeed = storedSeed ?? seed;
-
-  const [draftId, setDraftId] = useState<string | undefined>(initialDraftId);
+  const [draftId, setDraftId] = useState(seed.draftId);
   const draftIdRef = useRef(draftId);
   const [revision, setRevision] = useState(0);
   const revisionRef = useRef(revision);
@@ -258,7 +236,7 @@ export function ComposeForm({
     return {
       accountId: sender.accountId,
       replyTo: replyTo.trim(),
-      inReplyTo: effectiveSeed.message?.messageIdHeader,
+      inReplyTo: seed.message?.messageIdHeader ?? draftQuery.data?.inReplyTo,
       to: parseRecipientInput(to),
       cc: parseRecipientInput(cc),
       bcc: parseRecipientInput(bcc),
@@ -314,29 +292,17 @@ export function ComposeForm({
       }
       const draft = draftQuery.data;
       const found = sendersQuery.data?.find((entry) => entry.accountId === draft.accountId) ?? null;
-      const draftEmpty =
-        (draft.to?.length ?? 0) === 0 &&
-        (draft.cc?.length ?? 0) === 0 &&
-        (draft.bcc?.length ?? 0) === 0 &&
-        draft.subject.trim() === '' &&
-        (draft.bodyText ?? '').trim() === '' &&
-        (draft.bodyHtml ?? '').trim() === '';
-      const seedFields =
-        draftEmpty && storedSeed?.message && storedSeed.mode !== 'new' && found
-          ? initialFields(storedSeed, found, i18n.language, timezone, t)
-          : null;
       setSender(found);
-      setTo(seedFields ? seedFields.to : (draft.to ?? []).join(', '));
-      setCc(seedFields ? seedFields.cc : (draft.cc ?? []).join(', '));
+      setTo((draft.to ?? []).join(', '));
+      setCc((draft.cc ?? []).join(', '));
       setBcc((draft.bcc ?? []).join(', '));
       setReplyTo(draft.replyTo?.trim() || (found ? senderReplyTo(found) : ''));
-      setSubject(seedFields ? seedFields.subject : draft.subject);
+      setSubject(draft.subject);
       setShowCcBcc(
         (draft.cc?.length ?? 0) > 0 ||
-          (draft.bcc?.length ?? 0) > 0 ||
-          (seedFields?.cc.length ?? 0) > 0,
+          (draft.bcc?.length ?? 0) > 0,
       );
-      setEditorSeed(seedFields ? seedFields.html : draft.bodyHtml || textToHtml(draft.bodyText));
+      setEditorSeed(draft.bodyHtml || textToHtml(draft.bodyText));
       setAttachments(draft.attachments ?? []);
       setRevision(draft.revision);
       revisionRef.current = draft.revision;
@@ -344,7 +310,6 @@ export function ComposeForm({
       setSavedAt(new Date(draft.updatedAt));
       saverRef.current.prime(draft);
       setInitialized(true);
-      if (seedFields && draftEmpty) saverRef.current.schedule();
       return;
     }
     if (sendersQuery.isPending) return;
@@ -352,7 +317,7 @@ export function ComposeForm({
       setInitialized(true);
       return;
     }
-    const preferred = effectiveSeed.message?.accountId ?? effectiveSeed.accountId;
+    const preferred = seed.message?.accountId ?? seed.accountId;
     const chosen = preferred
       ? resolveDefaultSender(sendersQuery.data, preferred) ??
         recallSender(sendersQuery.data) ??
@@ -363,7 +328,7 @@ export function ComposeForm({
       return;
     }
     const fields = initialFields(
-      effectiveSeed,
+      seed,
       chosen,
       i18n.language,
       timezone,
@@ -379,18 +344,18 @@ export function ComposeForm({
     setEditorSeed(fields.html);
     setInitialized(true);
     rememberSender(chosen);
+    if (seed.message) saverRef.current.schedule();
   }, [
     draftId,
     draftQuery.data,
     draftQuery.isError,
     draftQuery.isPending,
-    effectiveSeed,
+    seed,
     sendersQuery.data,
     sendersQuery.isError,
     sendersQuery.isPending,
     i18n.language,
     initialized,
-    storedSeed,
     t,
     timezone,
   ]);
@@ -584,11 +549,11 @@ export function ComposeForm({
   };
 
   const modeTitle =
-    effectiveSeed.mode === 'reply'
+    seed.mode === 'reply'
       ? t('compose.replyTitle')
-      : effectiveSeed.mode === 'replyAll'
+      : seed.mode === 'replyAll'
         ? t('compose.replyAllTitle')
-        : effectiveSeed.mode === 'forward'
+        : seed.mode === 'forward'
           ? t('compose.forwardTitle')
           : t('compose.newTitle');
 
@@ -726,7 +691,7 @@ export function ComposeForm({
       </div>
 
       <ScrollArea containerClassName="min-h-0 flex-1" className="px-4 py-3">
-        {effectiveSeed.message?.preserved ? (
+        {seed.message?.preserved ? (
           <div className="mb-3 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
             {t('compose.localCopyWarning')}
           </div>

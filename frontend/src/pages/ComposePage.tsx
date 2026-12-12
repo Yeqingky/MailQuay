@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { InsecureTransportBanner } from '@/components/layout/InsecureTransportBanner';
 import { useAuthStatus } from '@/hooks/useAuth';
@@ -6,18 +6,26 @@ import { useDocumentTitle } from '@/hooks/useDocumentTitle';
 import type { ComposeSeed } from '@/stores/compose';
 import { ComposeForm } from '@/features/compose/ComposeForm';
 
+import { parseDraftWindowName, SEED_STORAGE_KEY } from '@/features/compose/useComposeLauncher';
+
 export function ComposePage() {
   const { t } = useTranslation();
   const auth = useAuthStatus();
   useDocumentTitle(t('compose.windowTitle'));
   const [seed] = useState<ComposeSeed>(() => {
-    const prefix = 'mailquay-compose:';
-    const draftId =
-      typeof window !== 'undefined' && window.name.startsWith(prefix)
-        ? window.name.slice(prefix.length)
-        : undefined;
-    return { mode: 'new', draftId };
+    const draftId = parseDraftWindowName(window.name);
+    if (draftId) return { mode: 'new', draftId };
+    try {
+      const raw = sessionStorage.getItem(SEED_STORAGE_KEY);
+      if (raw) return JSON.parse(raw) as ComposeSeed;
+    } catch {
+      // Storage may be disabled for popups.
+    }
+    return { mode: 'new' };
   });
+  useEffect(() => {
+    sessionStorage.removeItem(SEED_STORAGE_KEY);
+  }, []);
 
   const closeWindow = () => {
     window.name = '';

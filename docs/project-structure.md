@@ -400,8 +400,8 @@ frontend/
 
 ### 4.5 写邮件窗口
 
-- 默认点击顶栏"写邮件"打开应用内浮层, 保留背后的邮件列表和阅读器.
-- 设置项 `compose_window_mode=in_app|new_window`, 默认 `in_app`; 改为 `new_window` 时用浏览器新窗口打开 `/compose`.
+- 默认点击顶栏"写邮件"打开浏览器新窗口, 弹窗被拦截时使用应用内浮层.
+- 设置项 `compose_window_mode=in_app|new_window`, 默认 `new_window`, 可选择 `in_app` 使用应用内浮层.
 - 新窗口模式复用同一草稿和账号数据, 关闭窗口前自动保存; `/compose` 从 `window.name` 读取 `mailquay-compose:<draftId>`, 跨窗口草稿同步和窗口聚焦使用 `BroadcastChannel`; 同一草稿已有窗口时聚焦已有窗口, 不使用路径参数或查询参数.
 - 浮层最小 `720x560`, 桌面端居中偏右, 移动端全屏.
 - 左上角是发送按钮和下拉箭头. 点击发送按当前发件账号立即发送; 下拉菜单提供定时发送.
@@ -444,7 +444,7 @@ frontend/
 
 账号和文件夹可以出现在路径中, 但路径只定位到文件夹. 账号文件夹页面从路径读取 `accountId` 和 `mailboxId`, 打开后只加载该文件夹的列表和元数据, 不自动选中或拉取任何邮件正文. 具体邮件 ID 不写入路径参数或查询参数, 不在 URL 中定位具体邮件, 避免打开链接触发正文或附件拉取; 邮件选择只保存在页面状态. 搜索面板不改变路径, 条件存 `sessionStorage`, 不写入 URL.
 
-设置页使用独立的 `SettingsLayout`, 不套用主应用壳. 写邮件默认是应用内浮层; 新窗口模式打开 `/compose`, 草稿 ID 通过 `window.name` 传递.
+设置页使用独立的 `SettingsLayout`, 不套用主应用壳. 写邮件默认以新窗口打开 `/compose`, 草稿 ID 通过 `window.name` 传递.
 
 ### 4.7 状态边界
 
