@@ -156,7 +156,7 @@ OAuth2 流程:
 | Google | `imap.gmail.com:993` | `pop.gmail.com:995` | `smtp.gmail.com:465` | `https://mail.google.com/` |
 | Microsoft | `outlook.office365.com:993` | `outlook.office365.com:995` | `smtp.office365.com:587` | `offline_access`, `https://outlook.office.com/IMAP.AccessAsUser.All`, `https://outlook.office.com/SMTP.Send` |
 
-OAuth 应用凭据保存在 `settings` 表, 在设置页的"OAuth 应用"分组填写. 回调地址固定为 `{MAILQUAY_PUBLIC_URL}/api/v1/oauth/{provider}/callback`, 必须在服务商控制台登记.
+OAuth 应用凭据统一在设置页的"OAuth 应用"分组维护. 客户端 ID 写入 `settings`, 客户端密钥加密后写入同表, 接口只返回密钥配置状态. 公开地址由环境变量提供. 回调地址固定为 `{MAILQUAY_PUBLIC_URL}/api/v1/oauth/{provider}/callback`, 必须在服务商控制台登记.
 
 Google 的 `https://mail.google.com/` 属于受限 scope. 公开分发前需要完成 Google OAuth 验证; 自用测试模式需要把账号加入测试用户, token 也会在测试模式到期后失效.
 
