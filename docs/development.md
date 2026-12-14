@@ -410,16 +410,15 @@ docker compose -f docker-compose-dev.yml up -d --build
 
 ### 11.5 工作流
 
-- 工作流: `e2e.yml` (push `main` 和 PR), `release.yml` (标签发布), `gitea-mirror.yml` (push).
+- 工作流: `e2e.yml` (push `main` 和 PR), `release.yml` (标签发布).
 - `e2e.yml` 在 push `main` 和 PR 上安装 Chromium, 通过 `scripts/e2e-server.sh` 重建测试库并运行 Playwright; 失败时上传 `playwright-report` 和 `test-results`.
 - `release.yml` 只在 push `v*` 标签时触发; `frontend` job 从同仓库 `frontend/` 构建 `dist`, `binaries` 矩阵编译含前端的 `mailquay`, `images` job 构建 `full-prebuilt` 镜像.
 - `binaries` 与 `images` 全部完成后, `publish` job 合并产物, 生成 `checksums.txt`, 创建或更新 Release.
 - 镜像标签: `vX.Y.Z`, `latest` 和 7 位短提交哈希.
 - Docker 镜像使用 BuildKit 多架构构建; Dockerfile 的 Go 编译阶段按 `TARGETOS`/`TARGETARCH` 交叉编译, 只在运行阶段使用目标架构基础镜像.
-- `gitea-mirror.yml` 在每次 push 和手动触发时, 使用机密 `GITEA_ACCESS_TOKEN` 通过 HTTPS 将全部分支和标签镜像到 `https://git.ovh.im/yeqing/MailQuay`.
 - 所有 actions 使用 Node 24 版本: `checkout@v5`, `setup-go@v6`, `setup-node@v5`, `upload-artifact@v6`, `download-artifact@v7`, Docker actions v4/v7.
-- 所有工作流的 job 必须设置 `timeout-minutes`: e2e 30, 发布前端 20, 二进制矩阵 30, 镜像 45, 发布上传 10, Gitea 镜像 15.
-- 联网步骤必须加命令级 `timeout`: `corepack pnpm install` 900 秒, `corepack pnpm build` 600 秒, Chromium 安装 600 秒, e2e 1200 秒, Gitea 推送 300 秒.
+- 所有工作流的 job 必须设置 `timeout-minutes`: e2e 30, 发布前端 20, 二进制矩阵 30, 镜像 45, 发布上传 10.
+- 联网步骤必须加命令级 `timeout`: `corepack pnpm install` 900 秒, `corepack pnpm build` 600 秒, Chromium 安装 600 秒, e2e 1200 秒.
 - 平台矩阵使用 `fail-fast: false`, 单个平台失败不取消其他平台产物.
 - 前端依赖安装统一由 `corepack` 读取 `package.json` 的 `packageManager` 决定 pnpm 版本, 工作流不固定 pnpm 版本, 避免 `ERR_PNPM_BAD_PM_VERSION`.
 - 标签工作流必须等构建全部成功后再创建或更新 Release.

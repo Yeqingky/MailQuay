@@ -89,7 +89,6 @@ MailQuay/
 └── .github/
     └── workflows/
         ├── e2e.yml                  # push/PR 浏览器 e2e
-        ├── gitea-mirror.yml         # push 后镜像到 Gitea
         └── release.yml              # 标签构建二进制和镜像, 全部成功后发布
 ```
 

@@ -266,8 +266,7 @@ pnpm generate:api
 - 发布只走 GitHub Actions; 前端和后端同仓库同版本号, 由同一个 tag 生成 Release, 多平台二进制和 Docker 镜像.
 - 发布只提供含前端的 `mailquay` 二进制和 Docker 镜像; `mailquay-core` 不进入 Release. 含前端版在编译期嵌入前端, 不得用运行时开关伪装.
 - 后端发布在 `.github/workflows/release.yml` 内先构建 `frontend/` 一次, 再编译含前端的 `mailquay`; 全部成功后才创建 Release, 不维护单独的前端版本文件.
-- 工作流: `e2e.yml` (push `main` 和 PR), `release.yml` (标签发布), `gitea-mirror.yml` (push).
-- `gitea-mirror.yml` 在每次 push 和手动触发时使用 `GITEA_ACCESS_TOKEN`, 将全部分支和标签镜像到 `https://git.ovh.im/yeqing/MailQuay`.
+- 工作流: `e2e.yml` (push `main` 和 PR), `release.yml` (标签发布).
 - 后端二进制覆盖 linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, windows/amd64, windows/arm64; Docker 只做 linux/amd64 和 linux/arm64.
 - 代码和产物文件名使用 `darwin`, 用户界面和发布说明写 `macOS`; 不手工创建 Release 绕过工作流.
 - 工作流 action 使用 Node 24 版本: `checkout@v5`, `setup-go@v6`, `setup-node@v5`, `upload-artifact@v6`, `download-artifact@v7`, Docker actions v4/v7.
